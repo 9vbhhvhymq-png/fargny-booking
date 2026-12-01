@@ -235,6 +235,22 @@ function bookingNightEntries(bookings, weekFor){
 function bookingNo(b){ return (b && b.booking_number) ? ' ('+b.booking_number+')' : ''; }
 function withNo(name, b){ return (name||'') + bookingNo(b); }
 
+// The season the house is currently booking. A cycle for year Y opens with
+// the kickoff on 20 October of Y-1, so from that day onwards the year ahead
+// is the one everybody is working on — opening on the calendar year would
+// mean every member clicking the year toggle before they can do anything.
+//
+// Mirrors cycle_boundaries()['kickoff'] in api/config.php: change one and
+// change the other. An admin can move the kickoff in settings, and this
+// cannot see that, so it is only what to show until the server answers —
+// phase-config returns current_season and that wins.
+const SEASON_KICKOFF = '10-20';
+function currentSeason(today){
+  const d = today || new Date();
+  const md = String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  return md >= SEASON_KICKOFF ? d.getFullYear()+1 : d.getFullYear();
+}
+
 // One line describing when a booking is. Pending cancellations are listed
 // across every year, so the week lookup — which only holds the year on
 // screen — usually misses; the booking's own dates are what it falls back
@@ -1703,7 +1719,7 @@ function WeekRow({week, myBooking, allBookings=[], gcalEvents=[], boardEvents=[]
 // ═══════════════════════════════════════════════════════
 // BOOKING VIEW (main booking screen)
 // ═══════════════════════════════════════════════════════
-function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, year, setYear, phase, setPhase, phaseConfig, filterMonth, setFilterMonth, onSelectBranch, onShowAdmin, onBook, onMoveBooking, onRequestCancel, onToggleShare, onSaveGuests, boardEvents=[], gcalEvents=[], gcalLoading=false, onSignUpBoard, onUnsignUpBoard, onDeleteEvent, onUpdateEvent, onCreateEvent, onJoinBooking, onOpenProfile, shareDefault=false, isFamily=false, registeredUsers=[], branchData=[], showToast, t, lang, pendingBookDate, clearPendingBookDate}){
+function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, year, setYear, years=[], phase, setPhase, phaseConfig, filterMonth, setFilterMonth, onSelectBranch, onShowAdmin, onBook, onMoveBooking, onRequestCancel, onToggleShare, onSaveGuests, boardEvents=[], gcalEvents=[], gcalLoading=false, onSignUpBoard, onUnsignUpBoard, onDeleteEvent, onUpdateEvent, onCreateEvent, onJoinBooking, onOpenProfile, shareDefault=false, isFamily=false, registeredUsers=[], branchData=[], showToast, t, lang, pendingBookDate, clearPendingBookDate}){
   const [costBooking, setCostBooking] = React.useState(null);
   const [bookDialog, setBookDialog] = React.useState(null);
   // The clan stay a member is moving out of a clash.
@@ -1801,7 +1817,7 @@ function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, yea
         <div style={{background:COLORS.white,borderRadius:14,padding:20,boxShadow:'0 1px 8px rgba(0,0,0,0.04)'}}>
           <h3 style={{fontSize:11,fontWeight:700,color:COLORS.muted,textTransform:'uppercase',letterSpacing:'1px',margin:'0 0 12px 0'}}>{t.year}</h3>
           <div style={{display:'flex',gap:8}}>
-            {[2026,2027].map(y=><button key={y} onClick={()=>setYear(y)} style={{flex:1,padding:'10px 0',border:year===y?'1.5px solid '+COLORS.success:'1.5px solid '+COLORS.border,borderRadius:8,background:year===y?COLORS.success+'0D':COLORS.white,color:year===y?COLORS.success:COLORS.muted,fontWeight:600,fontSize:14,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{y}</button>)}
+            {(years.length?years:[year]).map(y=><button key={y} onClick={()=>setYear(y)} style={{flex:1,padding:'10px 0',border:year===y?'1.5px solid '+COLORS.success:'1.5px solid '+COLORS.border,borderRadius:8,background:year===y?COLORS.success+'0D':COLORS.white,color:year===y?COLORS.success:COLORS.muted,fontWeight:600,fontSize:14,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{y}</button>)}
           </div>
         </div>
 
@@ -2869,7 +2885,16 @@ function App(){
   const [lang, setLang] = React.useState(()=>localStorage.getItem('fargny_lang')||'en');
   const [user, setUser] = React.useState(null);
   const [view, setView] = React.useState('book');
-  const [year, setYear] = React.useState(2026);
+  // The season being booked, and the year on screen. They start equal: the
+  // app opens on the season rather than on a fixed year, so nobody has to
+  // click the toggle before they see what the family is actually booking.
+  // `season` also decides which years the toggle offers, so it must not
+  // follow `year` around when somebody looks back at last season.
+  const [season, setSeason] = React.useState(currentSeason);
+  const [year, setYear] = React.useState(currentSeason);
+  // Set once somebody picks a year by hand, so a later answer from the
+  // server does not drag them back out of the year they chose.
+  const yearPicked = React.useRef(false);
   const [phase, setPhase] = React.useState('regular');
   const [bookings, setBookings] = React.useState([]);
   const [myBookings, setMyBookings] = React.useState([]);
@@ -2956,7 +2981,17 @@ function App(){
         setCycleInfo({phase:bkData.cycle_phase||'', frozen:!!bkData.cycle_frozen});
         if(Array.isArray(bkData.weeks) && bkData.weeks.length>0) setWeeks(bkData.weeks);
       } catch(e){console.error('[Fargny] bookings load failed',e);}
-      try { const pcData = await api(`phase-config?year=${year}`); setPhaseConfig(pcData); }
+      try {
+        const pcData = await api(`phase-config?year=${year}`);
+        setPhaseConfig(pcData);
+        // The server knows the real kickoff, including an admin's override
+        // of it, so its answer replaces the date built into the page. Only
+        // while nobody has chosen a year themselves: being moved out of the
+        // season you just clicked into would be worse than opening on the
+        // wrong one.
+        const s = pcData && +pcData.current_season;
+        if(s){ setSeason(s); if(!yearPicked.current) setYear(s); }
+      }
       catch(e){console.error('[Fargny] phase-config load failed',e);}
       try { const beData = await api('board-events'); setBoardEvents(beData||[]); }
       catch(e){console.error('[Fargny] board-events load failed',e);}
@@ -3214,7 +3249,7 @@ function App(){
         </div>
       </div>
 
-      {view==='book' && <BookingView user={user} bookings={bookings} myBookings={myBookings} cycleInfo={cycleInfo} weeks={weeks} year={year} setYear={y=>{setYear(y);setFilterMonth(null);}} phase={phase} setPhase={setPhase} phaseConfig={phaseConfig} filterMonth={filterMonth} setFilterMonth={setFilterMonth} onSelectBranch={setSelectedBranch} onShowAdmin={()=>setShowAdmin(true)} onBook={handleBook} onMoveBooking={handleAdminEditBooking} onRequestCancel={handleRequestCancel} onToggleShare={handleToggleShare} onJoinBooking={handleJoinBooking} onOpenProfile={openProfile} shareDefault={shareDefault} isFamily={isFamily} onSaveGuests={handleSaveGuests} boardEvents={boardEvents} gcalEvents={gcalEvents} gcalLoading={gcalLoading} onSignUpBoard={handleSignUpBoard} onUnsignUpBoard={handleUnsignUpBoard} onDeleteEvent={handleDeleteBoardEvent} onUpdateEvent={handleUpdateBoardEvent} onCreateEvent={handleCreateBoardEvent} registeredUsers={registeredUsers} branchData={branchData} showToast={showToast} t={t} lang={lang} pendingBookDate={pendingBookDate} clearPendingBookDate={()=>setPendingBookDate(null)}/>}
+      {view==='book' && <BookingView user={user} bookings={bookings} myBookings={myBookings} cycleInfo={cycleInfo} weeks={weeks} year={year} setYear={y=>{yearPicked.current=true;setYear(y);setFilterMonth(null);}} years={[season-1,season]} phase={phase} setPhase={setPhase} phaseConfig={phaseConfig} filterMonth={filterMonth} setFilterMonth={setFilterMonth} onSelectBranch={setSelectedBranch} onShowAdmin={()=>setShowAdmin(true)} onBook={handleBook} onMoveBooking={handleAdminEditBooking} onRequestCancel={handleRequestCancel} onToggleShare={handleToggleShare} onJoinBooking={handleJoinBooking} onOpenProfile={openProfile} shareDefault={shareDefault} isFamily={isFamily} onSaveGuests={handleSaveGuests} boardEvents={boardEvents} gcalEvents={gcalEvents} gcalLoading={gcalLoading} onSignUpBoard={handleSignUpBoard} onUnsignUpBoard={handleUnsignUpBoard} onDeleteEvent={handleDeleteBoardEvent} onUpdateEvent={handleUpdateBoardEvent} onCreateEvent={handleCreateBoardEvent} registeredUsers={registeredUsers} branchData={branchData} showToast={showToast} t={t} lang={lang} pendingBookDate={pendingBookDate} clearPendingBookDate={()=>setPendingBookDate(null)}/>}
       {view==='calendar' && <CalendarView bookings={(calendarData.bookings&&calendarData.bookings.length)?calendarData.bookings:bookings} weeks={calendarData.weeks||weeks} year={year} boardEvents={boardEvents} gcalEvents={gcalEvents} clanRevealed={calendarData.clan_revealed!==false} priorityRevealed={calendarData.priority_revealed!==false} registeredUsers={registeredUsers} user={user} t={t} lang={lang} calMonth={calMonth} setCalMonth={setCalMonth} calYear={calYear} setCalYear={setCalYear} onPickDate={(ds)=>{setPendingBookDate(ds);setPhase('regular');setView('book');}} onOpenProfile={openProfile}/>}
       {view==='feedback' && <FeedbackView t={t} lang={lang}/>}
       {view==='statistics' && user.is_admin && <StatisticsView user={user} year={year} t={t} lang={lang}/>}

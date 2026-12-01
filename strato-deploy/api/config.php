@@ -478,6 +478,17 @@ function cycle_date(string $key, int $bookingYear): ?string {
     return cycle_boundary_year($key, $bookingYear) . '-' . $md;
 }
 
+// Which season the house is booking right now. A cycle for year Y opens
+// with the kickoff on 20 October of Y-1, so from that day the year ahead is
+// the one everybody is working on — and the one the app should open on.
+// Read from the same configurable boundary as everything else, so moving
+// the kickoff in settings moves this with it.
+function cycle_current_season(?string $today = null): int {
+    $t = $today ?: date('Y-m-d');
+    $y = (int)substr($t, 0, 4);
+    return $t >= cycle_date('kickoff', $y + 1) ? $y + 1 : $y;
+}
+
 // Every boundary for a booking year, resolved.
 function cycle_dates(int $bookingYear): array {
     $out = [];

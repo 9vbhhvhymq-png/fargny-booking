@@ -27,6 +27,10 @@ function phase_config_get() {
         // New shape: the cycle as the app now understands it.
         'cycle'           => $c,
         'cycle_phase'     => cycle_phase($year),
+        // Which season the app should open on, whatever year was asked for
+        // here. The page carries its own copy of the kickoff date; this is
+        // what lets an admin's override win over it.
+        'current_season'  => cycle_current_season(),
         'cycle_frozen'    => cycle_is_frozen($year),
         'clan_blind'      => booking_is_blind('clan', $year),
         'priority_blind'  => booking_is_blind('priority', $year),
