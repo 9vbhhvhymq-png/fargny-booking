@@ -251,6 +251,24 @@ function currentSeason(today){
   return md >= SEASON_KICKOFF ? d.getFullYear()+1 : d.getFullYear();
 }
 
+// Which calendar years the booking list has to cover. Regular booking runs
+// three months ahead on a rolling basis, so from the kickoff until New Year
+// the bookable weeks straddle a year boundary: the rest of this year AND
+// the season. Asking for one year is what made the year a thing on screen
+// at all, and every view that held its own idea of which year it was went
+// out of step with the data.
+function spanYears(season){
+  const now = new Date().getFullYear();
+  return now === season ? [season] : [now, season];
+}
+// A week's own calendar month, as 'YYYY-MM'. The list crosses a year, so a
+// bare month number no longer identifies a row of it.
+function weekMonthKey(w){ return String((w && w.start) || '').slice(0,7); }
+// The year a week is filed under — the first half of its id, never the
+// year on screen. A week booked from the tail of this year must not be
+// submitted as though it belonged to the season.
+function weekYear(w){ return parseInt(String((w && w.id) || '').slice(0,4), 10) || 0; }
+
 // One line describing when a booking is. Pending cancellations are listed
 // across every year, so the week lookup — which only holds the year on
 // screen — usually misses; the booking's own dates are what it falls back
@@ -1719,7 +1737,7 @@ function WeekRow({week, myBooking, allBookings=[], gcalEvents=[], boardEvents=[]
 // ═══════════════════════════════════════════════════════
 // BOOKING VIEW (main booking screen)
 // ═══════════════════════════════════════════════════════
-function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, year, setYear, years=[], phase, setPhase, phaseConfig, filterMonth, setFilterMonth, onSelectBranch, onShowAdmin, onBook, onMoveBooking, onRequestCancel, onToggleShare, onSaveGuests, boardEvents=[], gcalEvents=[], gcalLoading=false, onSignUpBoard, onUnsignUpBoard, onDeleteEvent, onUpdateEvent, onCreateEvent, onJoinBooking, onOpenProfile, shareDefault=false, isFamily=false, registeredUsers=[], branchData=[], showToast, t, lang, pendingBookDate, clearPendingBookDate}){
+function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, year, phase, setPhase, phaseConfig, filterMonth, setFilterMonth, onSelectBranch, onShowAdmin, onBook, onMoveBooking, onRequestCancel, onToggleShare, onSaveGuests, boardEvents=[], gcalEvents=[], gcalLoading=false, onSignUpBoard, onUnsignUpBoard, onDeleteEvent, onUpdateEvent, onCreateEvent, onJoinBooking, onOpenProfile, shareDefault=false, isFamily=false, registeredUsers=[], branchData=[], showToast, t, lang, pendingBookDate, clearPendingBookDate}){
   const [costBooking, setCostBooking] = React.useState(null);
   const [bookDialog, setBookDialog] = React.useState(null);
   // The clan stay a member is moving out of a clash.
@@ -1756,11 +1774,40 @@ function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, yea
     resetEventForm();
   };
 
+  // Keyed by week id, which already carries the year, so no year filter is
+  // needed — and none may be applied now that the list spans two of them,
+  // or a stay in the tail of this year would lose its row.
   const myBookingMap = {};
-  myBookings.filter(b=>b.year===year).forEach(b=>{if(b.week_id)myBookingMap[b.week_id]=b;});
-  const clanBookedByBranch = bookings.find(b=>b.branch_id===user.branch_id && b.phase==='clan' && b.cancellation_status!=='approved');
-  const userBookedPriority = bookings.find(b=>(b.user_id===user.id) && b.phase==='priority' && b.cancellation_status!=='approved');
-  const filteredWeeks = filterMonth!==null ? weeks.filter(w=>w.month===filterMonth) : weeks;
+  myBookings.forEach(b=>{if(b.week_id)myBookingMap[b.week_id]=b;});
+  // These two decide whether the clan and priority buttons are offered, and
+  // both entitlements are per SEASON. The list spans more than one year now,
+  // so last year's clan week must not read as this season's being used up.
+  const clanBookedByBranch = bookings.find(b=>b.year===year && b.branch_id===user.branch_id && b.phase==='clan' && b.cancellation_status!=='approved');
+  const userBookedPriority = bookings.find(b=>b.year===year && (b.user_id===user.id) && b.phase==='priority' && b.cancellation_status!=='approved');
+  // The list now runs from this week to the end of the season rather than
+  // over one calendar year, so weeks that are already over are dropped:
+  // they cannot be booked, and without this the span would open on last
+  // January. `end` is the last night, so a week is still live on its
+  // changeover day.
+  const todayISO = toISO(new Date());
+  const liveWeeks = React.useMemo(
+    ()=>(weeks||[]).filter(w=>w.end >= todayISO), [weeks, todayISO]);
+  // The months the span actually covers, in order, as 'YYYY-MM'. A bare
+  // month number stopped identifying one when the list crossed a year.
+  const monthKeys = React.useMemo(()=>{
+    const seen = [];
+    liveWeeks.forEach(w=>{ const k = weekMonthKey(w); if(k && seen.indexOf(k)<0) seen.push(k); });
+    return seen;
+  }, [liveWeeks]);
+  // Only say which year a month is in when the span covers more than one,
+  // so the ordinary case stays "Jan Feb Mar" and not "Jan '27 Feb '27".
+  const spansYears = React.useMemo(
+    ()=>new Set(monthKeys.map(k=>k.slice(0,4))).size > 1, [monthKeys]);
+  const monthLabel = (k, withYear)=>{
+    const m = MONTHS_SHORT[lang][parseInt(k.slice(5,7),10)-1] || k;
+    return withYear ? m + ' \u2019' + k.slice(2,4) : m;
+  };
+  const filteredWeeks = filterMonth ? liveWeeks.filter(w=>weekMonthKey(w)===filterMonth) : liveWeeks;
   // Highlight a target week when user clicks a date in the calendar.
   const [highlightWeekId, setHighlightWeekId] = React.useState(null);
   React.useEffect(()=>{
@@ -1811,13 +1858,6 @@ function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, yea
                 <div style={{fontSize:10,color:isCurrent?pc:COLORS.muted,marginLeft:24,fontWeight:500}}>{win}</div>
               </button>;
             })}
-          </div>
-        </div>
-
-        <div style={{background:COLORS.white,borderRadius:14,padding:20,boxShadow:'0 1px 8px rgba(0,0,0,0.04)'}}>
-          <h3 style={{fontSize:11,fontWeight:700,color:COLORS.muted,textTransform:'uppercase',letterSpacing:'1px',margin:'0 0 12px 0'}}>{t.year}</h3>
-          <div style={{display:'flex',gap:8}}>
-            {(years.length?years:[year]).map(y=><button key={y} onClick={()=>setYear(y)} style={{flex:1,padding:'10px 0',border:year===y?'1.5px solid '+COLORS.success:'1.5px solid '+COLORS.border,borderRadius:8,background:year===y?COLORS.success+'0D':COLORS.white,color:year===y?COLORS.success:COLORS.muted,fontWeight:600,fontSize:14,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{y}</button>)}
           </div>
         </div>
 
@@ -1983,16 +2023,20 @@ function BookingView({user, bookings=[], myBookings=[], cycleInfo={}, weeks, yea
         : <>
           <div style={{display:'flex',gap:4,marginBottom:16,flexWrap:'wrap'}}>
             <button onClick={()=>setFilterMonth(null)} style={{padding:'6px 12px',borderRadius:8,border:'none',background:filterMonth===null?COLORS.text:'#E8DFD5',color:filterMonth===null?COLORS.white:COLORS.muted,fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.all}</button>
-            {MONTHS_SHORT[lang].map((m,i)=>{if(!weeks.some(w=>w.month===i))return null;
-              return <button key={m} onClick={()=>setFilterMonth(i)} style={{padding:'6px 12px',borderRadius:8,border:'none',background:filterMonth===i?COLORS.text:'#E8DFD5',color:filterMonth===i?COLORS.white:COLORS.muted,fontSize:12,fontWeight:500,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{m}</button>;})}
+            {monthKeys.map(k=>
+              <button key={k} onClick={()=>setFilterMonth(k)} style={{padding:'6px 12px',borderRadius:8,border:'none',background:filterMonth===k?COLORS.text:'#E8DFD5',color:filterMonth===k?COLORS.white:COLORS.muted,fontSize:12,fontWeight:500,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{monthLabel(k, spansYears)}</button>)}
           </div>
           {isFamily && <div style={{background:COLORS.board+'0A',border:'1px solid '+COLORS.board+'30',borderRadius:12,padding:'10px 16px',fontSize:12,color:COLORS.board,marginBottom:12,display:'flex',alignItems:'center',gap:8}}>{'\u{1F46A}'} {t.readOnlyNote}</div>}
           <div style={{background:COLORS.white,borderRadius:14,padding:8,boxShadow:'0 1px 8px rgba(0,0,0,0.04)'}}>
             {gcalLoading ? <div style={{padding:40,textAlign:'center',color:COLORS.muted,fontSize:13}}>{'\u{1F504}'} {t.loadingCalendar||'Checking existing calendar\u2026'}</div>
             : filteredWeeks.length===0 ? <div style={{padding:40,textAlign:'center',color:COLORS.muted}}>{t.noWeeks}</div>
             : filteredWeeks.reduce((acc,week,i)=>{
-                const prevMonth = i>0 ? filteredWeeks[i-1].month : -1;
-                if(week.month!==prevMonth) acc.push(<div key={'month-'+week.month} style={{padding:'14px 16px 6px 16px',fontSize:13,fontWeight:700,color:COLORS.muted,textTransform:'uppercase',letterSpacing:'0.5px',borderTop:i>0?'1px solid #F0EBE5':'none',marginTop:i>0?4:0}}>{MONTHS_SHORT[lang][week.month]} {year}</div>);
+                // Headed by the week's OWN month and year. It used to print
+                // the year on screen, which is wrong the moment the list
+                // runs past December.
+                const mk = weekMonthKey(week);
+                const prevKey = i>0 ? weekMonthKey(filteredWeeks[i-1]) : '';
+                if(mk!==prevKey) acc.push(<div key={'month-'+mk} style={{padding:'14px 16px 6px 16px',fontSize:13,fontWeight:700,color:COLORS.muted,textTransform:'uppercase',letterSpacing:'0.5px',borderTop:i>0?'1px solid #F0EBE5':'none',marginTop:i>0?4:0}}>{monthLabel(mk, false)} {mk.slice(0,4)}</div>);
                 acc.push(<WeekRow key={week.id} week={week} myBooking={myBookingMap[week.id]} allBookings={bookings} gcalEvents={gcalEvents} boardEvents={boardEvents} onBook={(w,kinds)=>setBookDialog({week:w,phase,availableKinds:kinds})} onRequestCancel={onRequestCancel} onToggleShare={onToggleShare} onJoinBooking={onJoinBooking} onOpenProfile={onOpenProfile} isFamily={isFamily} onJoinSpecialEvent={(ev)=>{setPhase('board');setEventDetail(ev);}} user={user} phase={phase} clanBookedByBranch={clanBookedByBranch} userBookedPriority={userBookedPriority} phaseActive={getPhaseStatus(phase,phaseConfig)==='active'||user.is_admin} t={t} lang={lang} highlight={highlightWeekId===week.id}/>);
                 return acc;
               },[])}
@@ -2885,16 +2929,13 @@ function App(){
   const [lang, setLang] = React.useState(()=>localStorage.getItem('fargny_lang')||'en');
   const [user, setUser] = React.useState(null);
   const [view, setView] = React.useState('book');
-  // The season being booked, and the year on screen. They start equal: the
-  // app opens on the season rather than on a fixed year, so nobody has to
-  // click the toggle before they see what the family is actually booking.
-  // `season` also decides which years the toggle offers, so it must not
-  // follow `year` around when somebody looks back at last season.
+  // The season being booked. There is no longer a year on screen to go out
+  // of step with it: the booking list spans every year that still has
+  // bookable weeks in it, and the calendar keeps its own month and year for
+  // browsing. `year` is what the season-wide views (phase config, the
+  // statistics, the admin tab) are about.
   const [season, setSeason] = React.useState(currentSeason);
-  const [year, setYear] = React.useState(currentSeason);
-  // Set once somebody picks a year by hand, so a later answer from the
-  // server does not drag them back out of the year they chose.
-  const yearPicked = React.useRef(false);
+  const year = season;
   const [phase, setPhase] = React.useState('regular');
   const [bookings, setBookings] = React.useState([]);
   const [myBookings, setMyBookings] = React.useState([]);
@@ -2950,7 +2991,12 @@ function App(){
   const [authChecked, setAuthChecked] = React.useState(false);
   // Calendar view month/year persists across tab switches (reset only on full reload/login).
   const [calMonth, setCalMonth] = React.useState(()=>new Date().getMonth());
-  const [calYear, setCalYear] = React.useState(()=>2026);
+  // The calendar browses on its own, and loads the year it is showing. It
+  // opens on THIS month, so the year has to be this one too — it used to be a
+  // hardcoded 2026 paired with whatever year the booking list had fetched, so
+  // the grid and the bookings in it could be from different years. The arrows
+  // move it across the boundary and the data follows.
+  const [calYear, setCalYear] = React.useState(()=>new Date().getFullYear());
   // When clicking a date in the calendar we hand the target ISO date to BookingView
   // so it can scroll to and highlight that week.
   const [pendingBookDate, setPendingBookDate] = React.useState(null);
@@ -2972,25 +3018,19 @@ function App(){
     const load = async ()=>{
       // Load each independently so one failure doesn't wipe out the others.
       // Also ALWAYS set weeks — fall back to client-side generation if API fails.
-      setWeeks(generateWeeks(year));
-      try {
-        const bkData = await api(`bookings?year=${year}`);
-        console.log('[Fargny] bookings response:', bkData);
-        setBookings(bkData.bookings||[]);
-        setMyBookings(bkData.my_bookings||[]);
-        setCycleInfo({phase:bkData.cycle_phase||'', frozen:!!bkData.cycle_frozen});
-        if(Array.isArray(bkData.weeks) && bkData.weeks.length>0) setWeeks(bkData.weeks);
-      } catch(e){console.error('[Fargny] bookings load failed',e);}
+      // The fallback has to cover the same span as the list, or a failed
+      // fetch would quietly drop the tail of this year.
+      setWeeks(spanYears(season).reduce((acc,y)=>acc.concat(generateWeeks(y)),[]));
+      await loadSpan();
       try {
         const pcData = await api(`phase-config?year=${year}`);
         setPhaseConfig(pcData);
         // The server knows the real kickoff, including an admin's override
-        // of it, so its answer replaces the date built into the page. Only
-        // while nobody has chosen a year themselves: being moved out of the
-        // season you just clicked into would be worse than opening on the
-        // wrong one.
+        // of it, so its answer replaces the date built into the page. The
+        // span of years the list covers follows from the season, so this
+        // can widen the list as well as move it.
         const s = pcData && +pcData.current_season;
-        if(s){ setSeason(s); if(!yearPicked.current) setYear(s); }
+        if(s) setSeason(s);
       }
       catch(e){console.error('[Fargny] phase-config load failed',e);}
       try { const beData = await api('board-events'); setBoardEvents(beData||[]); }
@@ -3013,8 +3053,16 @@ function App(){
       // first render. Cached 15 min server-side, so this is cheap on reload.
       setGcalLoading(true);
       try {
-        const gcData = await api(`google-calendar?year=${year}`);
-        setGcalEvents((gcData&&gcData.events)||[]);
+        // Every year the week list spans, not just the season: the endpoint
+        // drops events outside the year asked for, and the server refuses a
+        // booking that overlaps one. Fetching only the season would leave
+        // the tail of this year looking free and then refusing it.
+        const gc = [];
+        for(const y of spanYears(season)){
+          const gcData = await api(`google-calendar?year=${y}`);
+          ((gcData&&gcData.events)||[]).forEach(ev=>gc.push(ev));
+        }
+        setGcalEvents(gc);
       } catch(e){console.error('[Fargny] gcal load failed',e);setGcalEvents([]);}
       finally { setGcalLoading(false); }
     };
@@ -3025,16 +3073,46 @@ function App(){
   // effect above so the Booking tab already has it.
   React.useEffect(()=>{
     if(!user || view!=='calendar') return;
-    api(`bookings/calendar?year=${year}`).then(d=>setCalendarData(d)).catch(()=>{});
-  },[user,year,view]);
+    // Keyed to the year the calendar is SHOWING, not the season: the arrows
+    // move it across years, and before this it kept rendering a new grid
+    // against the bookings of the year it started on.
+    api(`bookings/calendar?year=${calYear}`).then(d=>setCalendarData(d)).catch(()=>{});
+  },[user,calYear,view]);
+
+  // Load every year the list spans and merge them into one run of weeks.
+  // The API is year-scoped, so this is one call per year; each year's
+  // bookings arrive carrying their own clash flags, which is what keeps a
+  // clash banner correct for a booking that is not in the season.
+  //
+  // A year that fails to load is left out rather than emptying the list.
+  // The cycle phase is the season's — it is a fact about the season, not
+  // about whichever year happened to answer last.
+  const loadSpan = async ()=>{
+    const years = spanYears(season);
+    const bookings = [], weeks = [];
+    let my = null, phase = '', frozen = false, got = false;
+    for(const y of years){
+      let d = null;
+      try { d = await api(`bookings?year=${y}`); }
+      catch(e){ console.error('[Fargny] bookings load failed for '+y, e); continue; }
+      got = true;
+      (d.bookings||[]).forEach(b=>bookings.push(b));
+      (d.weeks||[]).forEach(w=>weeks.push(w));
+      // my_bookings is not year-scoped server-side, so one copy is enough.
+      if(my === null) my = d.my_bookings||[];
+      if(y === season){ phase = d.cycle_phase||''; frozen = !!d.cycle_frozen; }
+    }
+    if(!got) return;
+    weeks.sort((a,b)=> a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+    setBookings(bookings);
+    setMyBookings(my||[]);
+    setCycleInfo({phase, frozen});
+    if(weeks.length) setWeeks(weeks);
+  };
 
   const refreshData = async ()=>{
     try {
-      const bkData = await api(`bookings?year=${year}`);
-      setBookings(bkData.bookings||[]);
-      setMyBookings(bkData.my_bookings||[]);
-      setCycleInfo({phase:bkData.cycle_phase||'', frozen:!!bkData.cycle_frozen});
-      setWeeks(bkData.weeks||generateWeeks(year));
+      await loadSpan();
       const beData = await api('board-events');
       setBoardEvents(beData||[]);
     } catch(e){}
@@ -3057,7 +3135,9 @@ function App(){
   const handleBook = async (week, bookingPhase, opts={})=>{
     try {
       await api('bookings',{method:'POST',body:JSON.stringify({
-        week_id:week.id, year, phase:bookingPhase,
+        // The week's own year, not the season: the list reaches into the
+        // tail of this year, and those weeks must not be filed under next.
+        week_id:week.id, year:weekYear(week)||year, phase:bookingPhase,
         open_to_share:opts.open_to_share||false,
         remarks:opts.remark||'',
         linked_user_ids:opts.linked_members||[],
@@ -3249,8 +3329,8 @@ function App(){
         </div>
       </div>
 
-      {view==='book' && <BookingView user={user} bookings={bookings} myBookings={myBookings} cycleInfo={cycleInfo} weeks={weeks} year={year} setYear={y=>{yearPicked.current=true;setYear(y);setFilterMonth(null);}} years={[season-1,season]} phase={phase} setPhase={setPhase} phaseConfig={phaseConfig} filterMonth={filterMonth} setFilterMonth={setFilterMonth} onSelectBranch={setSelectedBranch} onShowAdmin={()=>setShowAdmin(true)} onBook={handleBook} onMoveBooking={handleAdminEditBooking} onRequestCancel={handleRequestCancel} onToggleShare={handleToggleShare} onJoinBooking={handleJoinBooking} onOpenProfile={openProfile} shareDefault={shareDefault} isFamily={isFamily} onSaveGuests={handleSaveGuests} boardEvents={boardEvents} gcalEvents={gcalEvents} gcalLoading={gcalLoading} onSignUpBoard={handleSignUpBoard} onUnsignUpBoard={handleUnsignUpBoard} onDeleteEvent={handleDeleteBoardEvent} onUpdateEvent={handleUpdateBoardEvent} onCreateEvent={handleCreateBoardEvent} registeredUsers={registeredUsers} branchData={branchData} showToast={showToast} t={t} lang={lang} pendingBookDate={pendingBookDate} clearPendingBookDate={()=>setPendingBookDate(null)}/>}
-      {view==='calendar' && <CalendarView bookings={(calendarData.bookings&&calendarData.bookings.length)?calendarData.bookings:bookings} weeks={calendarData.weeks||weeks} year={year} boardEvents={boardEvents} gcalEvents={gcalEvents} clanRevealed={calendarData.clan_revealed!==false} priorityRevealed={calendarData.priority_revealed!==false} registeredUsers={registeredUsers} user={user} t={t} lang={lang} calMonth={calMonth} setCalMonth={setCalMonth} calYear={calYear} setCalYear={setCalYear} onPickDate={(ds)=>{setPendingBookDate(ds);setPhase('regular');setView('book');}} onOpenProfile={openProfile}/>}
+      {view==='book' && <BookingView user={user} bookings={bookings} myBookings={myBookings} cycleInfo={cycleInfo} weeks={weeks} year={year} phase={phase} setPhase={setPhase} phaseConfig={phaseConfig} filterMonth={filterMonth} setFilterMonth={setFilterMonth} onSelectBranch={setSelectedBranch} onShowAdmin={()=>setShowAdmin(true)} onBook={handleBook} onMoveBooking={handleAdminEditBooking} onRequestCancel={handleRequestCancel} onToggleShare={handleToggleShare} onJoinBooking={handleJoinBooking} onOpenProfile={openProfile} shareDefault={shareDefault} isFamily={isFamily} onSaveGuests={handleSaveGuests} boardEvents={boardEvents} gcalEvents={gcalEvents} gcalLoading={gcalLoading} onSignUpBoard={handleSignUpBoard} onUnsignUpBoard={handleUnsignUpBoard} onDeleteEvent={handleDeleteBoardEvent} onUpdateEvent={handleUpdateBoardEvent} onCreateEvent={handleCreateBoardEvent} registeredUsers={registeredUsers} branchData={branchData} showToast={showToast} t={t} lang={lang} pendingBookDate={pendingBookDate} clearPendingBookDate={()=>setPendingBookDate(null)}/>}
+      {view==='calendar' && <CalendarView bookings={(calendarData.bookings&&calendarData.bookings.length)?calendarData.bookings:bookings} weeks={calendarData.weeks||generateWeeks(calYear)} year={calYear} boardEvents={boardEvents} gcalEvents={gcalEvents} clanRevealed={calendarData.clan_revealed!==false} priorityRevealed={calendarData.priority_revealed!==false} registeredUsers={registeredUsers} user={user} t={t} lang={lang} calMonth={calMonth} setCalMonth={setCalMonth} calYear={calYear} setCalYear={setCalYear} onPickDate={(ds)=>{setPendingBookDate(ds);setPhase('regular');setView('book');}} onOpenProfile={openProfile}/>}
       {view==='feedback' && <FeedbackView t={t} lang={lang}/>}
       {view==='statistics' && user.is_admin && <StatisticsView user={user} year={year} t={t} lang={lang}/>}
       {view==='admin' && user.is_admin && <AdminTab bookings={bookings} weeks={weeks} registeredUsers={adminUsers.length?adminUsers:registeredUsers} pendingCancellations={pendingCancellations} user={user} year={year} onApproveCancellation={handleApproveCancellation} onRejectCancellation={handleRejectCancellation} onToggleAdmin={handleToggleAdmin} onSetRole={handleSetRole} onRenameMember={handleRenameMember} onEditBooking={handleAdminEditBooking} onDeleteBooking={handleAdminDeleteBooking} onOpenProfile={openProfile} t={t} lang={lang}/>}
