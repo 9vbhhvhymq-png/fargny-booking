@@ -139,6 +139,75 @@ function clan_clash_map(int $year): array {
     return $map;
 }
 
+// The same clashes, with enough about the OTHER stay to say whose it is and
+// which nights are contested. The banner used to say only "another branch",
+// leaving the owner to find them by eye in the calendar — which is how a
+// clash went three weeks past its deadline before anyone noticed.
+//
+// Several years at once, because the member's own list is NOT year-scoped:
+// a clash on a stay in any year has to be named while the list shows
+// another. A map built for one year leaves every other year's stay looking
+// clash-free, so the banner that offers the move never appears.
+//
+// Each year is included only once its clan round is public — naming a clash
+// while the round is still blind would give the round away.
+function clan_clash_details(array $years): array {
+    $years = array_values(array_unique(array_map('intval', $years)));
+    $today = date('Y-m-d');
+    $open = [];
+    foreach ($years as $y) {
+        if ($y > 0 && !booking_is_blind('clan', $y, $today)) $open[] = $y;
+    }
+    if (!$open) return [];
+
+    $db  = get_db();
+    $in  = implode(',', array_fill(0, count($open), '?'));
+    $stmt = $db->prepare("
+        SELECT b.id, b.week_id, b.year, b.check_in_date, b.check_out_date,
+               b.branch_id, u.display_name, br.name AS branch_name
+        FROM fargny_bookings b
+        JOIN fargny_users u ON u.id = b.user_id
+        JOIN fargny_branches br ON br.id = b.branch_id
+        WHERE b.year IN ($in) AND b.phase = 'clan'
+          AND b.cancellation_status NOT IN ('approved')
+    ");
+    $stmt->execute($open);
+    $rows = $stmt->fetchAll();
+
+    $weeksByYear = [];
+    $info = [];
+    foreach ($rows as $r) {
+        $n = booking_night_range($r, $weeksByYear);
+        if ($n) $info[(int)$r['id']] = ['row' => $r, 'range' => $n];
+    }
+
+    $map = [];
+    foreach ($info as $idA => $a) {
+        foreach ($info as $idB => $b) {
+            if ($idA === $idB) continue;
+            if ((int)$a['row']['year'] !== (int)$b['row']['year']) continue;
+            if (!ranges_overlap($a['range'][0], $a['range'][1], $b['range'][0], $b['range'][1])) continue;
+            // The contested nights: where the two half-open ranges meet.
+            // `to` is the departure day, so the last contested night is the
+            // day before it — the same convention as everywhere else.
+            $from = max($a['range'][0], $b['range'][0]);
+            $to   = min($a['range'][1], $b['range'][1]);
+            $map[$idA][] = [
+                'id'          => $idB,
+                'user_name'   => $b['row']['display_name'] ?? '',
+                'branch_id'   => (int)$b['row']['branch_id'],
+                'branch_name' => $b['row']['branch_name'] ?? '',
+                'year'        => (int)$b['row']['year'],
+                'week_id'     => $b['row']['week_id'],
+                'from'        => $from,
+                'to'          => $to,
+                'last_night'  => date_plus_days($to, -1),
+            ];
+        }
+    }
+    return $map;
+}
+
 function format_booking(array $b): array {
     return [
         'id'                  => (int)$b['id'],
@@ -197,29 +266,9 @@ function bookings_list() {
     $today = date('Y-m-d');
     $frozen = cycle_is_frozen($year, $today);
 
-    // Clashes are part of publication. Saying two people picked the same
-    // week while the round is still blind would give it away, so they are
-    // only computed once the clan stays are out in the open.
-    $clanVisible = !booking_is_blind('clan', $year, $today);
-    $clashMap    = $clanVisible ? clan_clash_map($year) : [];
-
-    $isMine = function (array $b) use ($user): bool {
-        return (int)$b['user_id'] === (int)$user['id'];
-    };
-    $canSeeAll = !empty($user['is_admin']);
-
-    $visible = [];
-    foreach ($all as $b) {
-        $blind = booking_is_blind((string)$b['phase'], $year, $today);
-        if ($blind && !$canSeeAll && !$isMine($b)) continue;   // absent, not anonymous
-        $fmt = format_booking($b);
-        $fmt['clashes_with'] = $clashMap[(int)$b['id']] ?? [];
-        $fmt['is_blind']     = $blind;     // true only for your own, or to an admin
-        $fmt['frozen']       = $frozen;
-        $visible[] = $fmt;
-    }
-
-    // Also get ALL bookings for current user (across years) for My Bookings sidebar
+    // ALL bookings for the current user, across every year, for the My
+    // Bookings sidebar. Fetched before the clashes because the years it
+    // covers are part of what the clash map has to be built for.
     $stmtMy = $db->prepare("
         SELECT b.*, u.display_name, u.email, br.name AS branch_name,
                COALESCE(p.status, 'not_paid') AS payment_status,
@@ -234,11 +283,53 @@ function bookings_list() {
     $stmtMy->execute([$user['id']]);
     $myAll = $stmtMy->fetchAll();
 
-    // The member's own list is not anonymised, but it does carry the clash
-    // flag: this is where they are told to go and change their dates.
-    $withClash = function (array $b) use ($clashMap): array {
+    // Clashes are part of publication. Saying two people picked the same
+    // week while the round is still blind would give it away, so each year
+    // is only included once its own clan stays are out in the open —
+    // clan_clash_details() decides that per year.
+    //
+    // Built for the year on screen AND every year the member's own list
+    // reaches into, so a clash is never silently dropped for being filed
+    // under a year the page is not showing.
+    $clashYears = [$year];
+    foreach ($myAll as $b) $clashYears[] = (int)$b['year'];
+    $clashes = clan_clash_details($clashYears);
+
+    // Just the ids, for code that only asks whether a stay is in a clash.
+    $clashIds = function (array $with): array {
+        $ids = [];
+        foreach ($with as $c) $ids[] = (int)$c['id'];
+        return $ids;
+    };
+
+    $isMine = function (array $b) use ($user): bool {
+        return (int)$b['user_id'] === (int)$user['id'];
+    };
+    $canSeeAll = !empty($user['is_admin']);
+
+    $visible = [];
+    foreach ($all as $b) {
+        $blind = booking_is_blind((string)$b['phase'], $year, $today);
+        if ($blind && !$canSeeAll && !$isMine($b)) continue;   // absent, not anonymous
+        $with = $clashes[(int)$b['id']] ?? [];
         $fmt = format_booking($b);
-        $fmt['clashes_with'] = $clashMap[(int)$b['id']] ?? [];
+        $fmt['clashes_with'] = $clashIds($with);
+        // Who it clashes with and which nights. Only ever present once the
+        // round is public, so this reveals nothing the calendar does not.
+        $fmt['clash_with']   = $with;
+        $fmt['is_blind']     = $blind;     // true only for your own, or to an admin
+        $fmt['frozen']       = $frozen;
+        $visible[] = $fmt;
+    }
+
+    // The member's own list is not anonymised, and it carries both the
+    // clash flag and who the clash is with: this is where they are told to
+    // go and change their dates, so it has to name the other branch.
+    $withClash = function (array $b) use ($clashes, $clashIds): array {
+        $with = $clashes[(int)$b['id']] ?? [];
+        $fmt = format_booking($b);
+        $fmt['clashes_with'] = $clashIds($with);
+        $fmt['clash_with']   = $with;
         return $fmt;
     };
 
