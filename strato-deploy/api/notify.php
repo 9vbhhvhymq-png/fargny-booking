@@ -76,13 +76,6 @@ function notify_jobs(int $year): array {
             'template'  => 'clash_reminder',
             'audience'  => 'clash_due_soon',
         ],
-        [
-            'key'       => 'clash_unresolved',
-            'due'       => date_plus_days(cycle_date('priority_conflict_end', $year), 1),
-            'label'     => 'Overlaps nobody settled',
-            'template'  => 'clash_unresolved',
-            'audience'  => 'admins_if_clashes',
-        ],
     ];
 }
 
@@ -109,13 +102,6 @@ function notify_audience(string $audience, ?int $year = null, ?string $today = n
         }
         return array_values(array_filter(notify_recipients(),
             function (array $m) use ($ids) { return isset($ids[(int)$m['id']]); }));
-    }
-    if ($audience === 'admins_if_clashes') {
-        if (!clash_details([$year])) return [];
-        return get_db()->query("
-            SELECT id, display_name, email, branch_id FROM fargny_users
-            WHERE email <> '' AND is_admin = 1 ORDER BY display_name
-        ")->fetchAll() ?: [];
     }
     if ($audience === 'shareholders') {
         ensure_role_columns();
@@ -274,9 +260,9 @@ function notify_audience_includes(string $audience, array $member): bool {
     if (trim((string)($member['email'] ?? '')) === '') return false;
     // Somebody who is not family is in no audience at all.
     if (is_guest_viewer($member)) return false;
-    // Letters about a particular overlap are never caught up on: somebody
+    // The letter about a particular overlap is never caught up on: somebody
     // who has just registered cannot be in one.
-    if (in_array($audience, ['clash_due_soon', 'admins_if_clashes'], true)) return false;
+    if ($audience === 'clash_due_soon') return false;
     if ($audience === 'shareholders') {
         // A family member is left out of the rounds they cannot enter.
         return user_role($member) !== 'family_member';

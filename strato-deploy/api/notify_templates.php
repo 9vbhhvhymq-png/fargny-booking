@@ -321,22 +321,6 @@ Your booking still overlaps with someone else&rsquo;s.</p>
 {my_clashes}',
     ],
 
-    // ---- 5. What is left after the deadline, admins only -------------
-    'clash_unresolved' => [
-        'subject_nl' => 'Fargny {year}: overlappingen die nog open staan',
-        'subject_en' => 'Fargny {year}: overlaps still open',
-        'body_nl' => '
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">Beste {first_name},</p>
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">
-De termijn is voorbij en deze boekingen overlappen nog. Het bestuur beslist nu.</p>
-{admin_clashes}',
-        'body_en' => '
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">Dear {first_name},</p>
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">
-The deadline has passed and these bookings still overlap. The board now decides.</p>
-{admin_clashes}',
-    ],
-
     ];
 }
 
