@@ -11,6 +11,8 @@
 // dates a year the button is a perfectly reasonable answer.
 // ============================================================
 
+require_once __DIR__ . '/bookings.php';   // clash_details(), date_plus_days()
+
 // The shared secret an external scheduler presents.
 //
 // .env wins when it is set, which is the conventional place for a secret
@@ -57,11 +59,64 @@ function notify_jobs(int $year): array {
             'template'  => 'clan_open',
             'audience'  => 'shareholders',
         ],
+        [
+            'key'       => 'priority_publish',
+            'due'       => cycle_date('priority_publish', $year),
+            'label'     => 'The full calendar is public',
+            'template'  => 'priority_publish',
+            'audience'  => 'everyone',
+        ],
+        // Each clash has its own deadline — a stay early in the year is due
+        // sooner — so this job stays open for the rest of January and
+        // reaches each member once, a week before theirs.
+        [
+            'key'       => 'clash_reminder',
+            'due'       => date_plus_days(cycle_date('priority_publish', $year), 7),
+            'label'     => 'Reminder: a week left to settle your overlap',
+            'template'  => 'clash_reminder',
+            'audience'  => 'clash_due_soon',
+        ],
+        [
+            'key'       => 'clash_unresolved',
+            'due'       => date_plus_days(cycle_date('priority_conflict_end', $year), 1),
+            'label'     => 'Overlaps nobody settled',
+            'template'  => 'clash_unresolved',
+            'audience'  => 'admins_if_clashes',
+        ],
     ];
 }
 
+// Nothing goes out in the small hours: the rounds turn over at midnight and
+// the scheduler runs hourly, so a letter would otherwise arrive at 00:17.
+const NOTIFY_FROM_HOUR = 8;
+
+function notify_hour_ok(): bool {
+    return (int)date('G') >= NOTIFY_FROM_HOUR;
+}
+
 // Recipients for an audience name.
-function notify_audience(string $audience): array {
+function notify_audience(string $audience, ?int $year = null, ?string $today = null): array {
+    $year  = $year ?: active_booking_year($today);
+    $today = $today ?: date('Y-m-d');
+    if ($audience === 'clash_due_soon') {
+        $ids = [];
+        foreach (clash_details([$year]) as $list) {
+            foreach ($list as $c) {
+                if ($today <= $c['deadline'] && $today >= date_plus_days($c['deadline'], -7)) {
+                    $ids[$c['user_id']] = true;
+                }
+            }
+        }
+        return array_values(array_filter(notify_recipients(),
+            function (array $m) use ($ids) { return isset($ids[(int)$m['id']]); }));
+    }
+    if ($audience === 'admins_if_clashes') {
+        if (!clash_details([$year])) return [];
+        return get_db()->query("
+            SELECT id, display_name, email, branch_id FROM fargny_users
+            WHERE email <> '' AND is_admin = 1 ORDER BY display_name
+        ")->fetchAll() ?: [];
+    }
     if ($audience === 'shareholders') {
         ensure_role_columns();
         try {
@@ -84,7 +139,7 @@ function notify_status(?string $today = null): array {
     foreach (notify_jobs($year) as $job) {
         $key     = $job['key'] . '_' . $year;
         $due     = $job['due'];
-        $members = notify_audience($job['audience']);
+        $members = notify_audience($job['audience'], $year, $todayIso);
         $sent    = notif_any_sent($key);
         $pending = notif_pending_count($key, $members);
         $ageDays = $due ? (int)floor((strtotime($todayIso) - strtotime($due)) / 86400) : null;
@@ -94,6 +149,7 @@ function notify_status(?string $today = null): array {
         elseif ($due === null)                            $state = 'no date';
         elseif ($todayIso < $due)                         $state = 'scheduled';
         elseif ($ageDays > NOTIFY_STALE_AFTER_DAYS)       $state = 'skipped (too old)';
+        elseif (!$members)                                $state = 'nobody to send to';
         else                                              $state = 'due';
         $out[] = [
             'key'        => $key,
@@ -156,6 +212,10 @@ function notify_run() {
             // scheduler may not.
             $dueNow = $today >= $job['due'];
             if (!$dueNow && !($isAdmin && $only !== '')) continue;
+            if (!$dry && !notify_hour_ok() && !($isAdmin && $only !== '')) {
+                $actions[] = ['key' => $key, 'skipped' => 'waiting for the morning'];
+                continue;
+            }
 
             $age = (int)floor((strtotime($today) - strtotime($job['due'])) / 86400);
             if ($dueNow && $age > NOTIFY_STALE_AFTER_DAYS && !($isAdmin && $only !== '')) {
@@ -163,7 +223,7 @@ function notify_run() {
                 continue;
             }
 
-            $members = notify_audience($job['audience']);
+            $members = notify_audience($job['audience'], $year, $today);
 
             // Skip when there is nothing left to do — not merely because
             // somebody received it. A run that failed on two addresses
@@ -214,6 +274,9 @@ function notify_audience_includes(string $audience, array $member): bool {
     if (trim((string)($member['email'] ?? '')) === '') return false;
     // Somebody who is not family is in no audience at all.
     if (is_guest_viewer($member)) return false;
+    // Letters about a particular overlap are never caught up on: somebody
+    // who has just registered cannot be in one.
+    if (in_array($audience, ['clash_due_soon', 'admins_if_clashes'], true)) return false;
     if ($audience === 'shareholders') {
         // A family member is left out of the rounds they cannot enter.
         return user_role($member) !== 'family_member';

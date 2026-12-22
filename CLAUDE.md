@@ -68,11 +68,14 @@ Strato shared hosting.
    one booking whatever its length, so a branch taking a weekend has used
    its clan booking. Both blind until reveal. A partial clan stay leaves the
    rest of that week bookable by anyone.
-6. **The clan round is a blind auction.** Until `clan_reveal`, clan stays
-   *may* overlap **other clan stays** — that is the point — but never a
-   regular booking, a gcal entry or an event. At reveal, names and clashes
-   appear together (`clan_clash_map()`); the owners move their own dates,
-   and the admin settles anything left. No new clash after the reveal.
+6. **The clan and priority rounds are blind auctions.** Until its reveal
+   (`clan_reveal`; 1 January for priority) a stay *may* overlap **another of
+   its own kind** — that is the point, and refusing it would give the round
+   away — but never anything else (`blind_overlap_allowed()`). At reveal,
+   names and clashes appear together (`clash_details()`); an owner in a clash
+   may move to any free week, everything else is frozen, and the admin settles
+   what is left after `clash_deadline()` (early-year priority stays are due
+   sooner than 31 January). No new clash after the reveal.
 7. **A released priority booking frees the entitlement, not the dates.**
    Give one up and it can be used again elsewhere, but those nights are
    closed to that member as a *regular* booking — otherwise priority is a

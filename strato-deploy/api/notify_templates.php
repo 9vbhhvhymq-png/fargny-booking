@@ -268,6 +268,186 @@ the same week you will each get a separate message about it, and you settle it b
 yourselves before <strong>{d_clan_conflict_end}</strong>.</p>',
     ],
 
+    // ---- 3. Everything becomes public, 1 January ---------------------
+    // {my_bookings} and {my_clashes} are built per recipient by
+    // notify_booking_vars(); {admin_clashes} is empty for everyone but
+    // an admin.
+    'priority_publish' => [
+        'subject_nl' => 'De Fargny-kalender voor {year} is openbaar',
+        'subject_en' => 'The Fargny calendar for {year} is public',
+        'body_nl' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Beste {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+De volledige kalender voor <strong>{year}</strong> is nu voor iedereen zichtbaar, ook de
+jokerboekingen.</p>
+{my_bookings}
+{my_clashes}
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Tot en met <strong>{d_priority_conflict_end}</strong> kunnen alleen boekingen die met een andere
+overlappen worden gewijzigd.</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Aandeelhouders die hun jokerboeking nog niet hebben gebruikt, kunnen die het hele jaar nog
+plaatsen. Die staat dan meteen op de kalender.</p>
+{admin_clashes}',
+        'body_en' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Dear {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+The full calendar for <strong>{year}</strong> is now visible to everyone, including the
+priority bookings.</p>
+{my_bookings}
+{my_clashes}
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Until <strong>{d_priority_conflict_end}</strong>, only bookings that overlap another can be
+changed.</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Shareholders who haven&rsquo;t used their priority booking can still place it at any time this
+year. It then shows on the calendar straight away.</p>
+{admin_clashes}',
+    ],
+
+    // ---- 4. A week before a clash has to be settled ------------------
+    'clash_reminder' => [
+        'subject_nl' => 'Herinnering: jouw Fargny-boeking overlapt nog',
+        'subject_en' => 'Reminder: your Fargny booking still overlaps',
+        'body_nl' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Beste {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Jouw boeking overlapt nog steeds met die van iemand anders.</p>
+{my_clashes}',
+        'body_en' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Dear {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+Your booking still overlaps with someone else&rsquo;s.</p>
+{my_clashes}',
+    ],
+
+    // ---- 5. What is left after the deadline, admins only -------------
+    'clash_unresolved' => [
+        'subject_nl' => 'Fargny {year}: overlappingen die nog open staan',
+        'subject_en' => 'Fargny {year}: overlaps still open',
+        'body_nl' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Beste {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+De termijn is voorbij en deze boekingen overlappen nog. Het bestuur beslist nu.</p>
+{admin_clashes}',
+        'body_en' => '
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Dear {first_name},</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">
+The deadline has passed and these bookings still overlap. The board now decides.</p>
+{admin_clashes}',
+    ],
+
+    ];
+}
+
+// The parts of a letter that depend on the recipient's own bookings.
+//
+// Member id 0 is the admin preview, which gets invented stays so the
+// wording can be read before any real overlap exists.
+function notify_booking_vars(array $member, int $year, string $lang): array {
+    require_once __DIR__ . '/bookings.php';
+    $nl  = $lang === 'nl';
+    $id  = (int)($member['id'] ?? 0);
+    $e   = function ($v): string { return htmlspecialchars((string)$v); };
+    $day = function (string $iso) use ($lang): string { return notify_format_date($iso, $lang); };
+    $span = function (string $a, string $b) use ($day): string { return $day($a) . ' &ndash; ' . $day($b); };
+    $kind = function (string $phase) use ($nl): string {
+        $names = $nl ? ['clan' => 'stamboeking', 'priority' => 'jokerboeking', 'regular' => 'gewone boeking']
+                     : ['clan' => 'clan booking', 'priority' => 'priority booking', 'regular' => 'regular booking'];
+        return $names[$phase] ?? $phase;
+    };
+    $isAdmin = false;
+
+    if ($id === 0) {
+        $stays = [1 => ['name' => $member['display_name'] ?? '', 'branch' => 'Daan', 'user' => 0,
+                        'phase' => 'priority', 'range' => ["$year-06-04", "$year-06-11"]],
+                  2 => ['name' => 'Jan Voorbeeld', 'branch' => 'Remy', 'user' => -1,
+                        'phase' => 'priority', 'range' => ["$year-06-04", "$year-06-07"]]];
+        $pair = ['phase' => 'priority', 'from' => "$year-06-04", 'to' => "$year-06-07", 'urgent' => false,
+                 'deadline' => clash_deadline('priority', $year, "$year-06-04")];
+        $clashes = [1 => [['id' => 2, 'user_name' => 'Jan Voorbeeld', 'branch_name' => 'Remy'] + $pair],
+                    2 => [['id' => 1, 'user_name' => $member['display_name'] ?? '', 'branch_name' => 'Daan'] + $pair]];
+    } else {
+        $stmt = get_db()->prepare("
+            SELECT b.id, b.week_id, b.year, b.user_id, b.phase, b.check_in_date, b.check_out_date,
+                   u.display_name, br.name AS branch_name
+            FROM fargny_bookings b
+            JOIN fargny_users u ON u.id = b.user_id
+            JOIN fargny_branches br ON br.id = b.branch_id
+            WHERE b.year = ? AND b.cancellation_status <> 'approved'
+        ");
+        $stmt->execute([$year]);
+        $stays = []; $weeks = [];
+        foreach ($stmt->fetchAll() as $b) {
+            $r = booking_night_range($b, $weeks);
+            if ($r) $stays[(int)$b['id']] = ['name' => $b['display_name'], 'branch' => $b['branch_name'],
+                                             'user' => (int)$b['user_id'], 'phase' => $b['phase'], 'range' => $r];
+        }
+        uasort($stays, function ($a, $b) { return strcmp($a['range'][0], $b['range'][0]); });
+        $clashes = clash_details([$year]);
+        $adm = get_db()->prepare("SELECT is_admin FROM fargny_users WHERE id = ?");
+        $adm->execute([$id]);
+        $isAdmin = (bool)$adm->fetchColumn();
+    }
+
+    $p    = '<p style="font-size:15px;color:#2C1810;line-height:1.55;margin:0 0 8px 0;">';
+    $box  = '<div style="background:#FEF2F2;border-left:4px solid #B85042;border-radius:6px;padding:14px 16px;margin:16px 0;">';
+    $list = '<ul style="font-size:15px;color:#2C1810;line-height:1.6;">';
+
+    $mine = ''; $mineClash = ''; $adminRows = ''; $seen = [];
+    foreach ($stays as $sid => $s) {
+        $own = $s['user'] === $id;
+        if ($own) $mine .= '<li><strong>' . $span($s['range'][0], $s['range'][1]) . '</strong> ('
+                         . $kind($s['phase']) . ')</li>';
+        foreach ($clashes[$sid] ?? [] as $c) {
+            $who = $e($c['user_name']) . ' (' . $e($c['branch_name']) . ')';
+            if ($own) {
+                $mineClash .= $box . $p . '<strong>' . ($nl
+                    ? 'Jouw ' . $kind($s['phase']) . ' van ' . $span($s['range'][0], $s['range'][1])
+                      . ' overlapt met die van ' . $who . '.'
+                    : 'Your ' . $kind($s['phase']) . ' of ' . $span($s['range'][0], $s['range'][1])
+                      . ' overlaps with that of ' . $who . '.') . '</strong></p>'
+                    . $p . ($nl ? 'Het gaat om ' : 'The dates in question are ') . $span($c['from'], $c['to']) . '.</p>';
+                if ($c['urgent']) {
+                    $mineClash .= $p . ($nl
+                        ? 'Dit verblijf begint al snel. Bel elkaar vandaag nog en neem contact op met het bestuur.'
+                        : 'This stay starts very soon. Please call each other today and contact the board.') . '</p>';
+                } else {
+                    $late = date('Y-m-d') > $c['deadline'];
+                    $mineClash .= $p . ($nl
+                        ? ($late ? 'De termijn was <strong>' . $day($c['deadline']) . '</strong>. Los het alsjeblieft nu samen op.'
+                                 : 'Los het samen op, uiterlijk <strong>' . $day($c['deadline']) . '</strong>.')
+                        : ($late ? 'The deadline was <strong>' . $day($c['deadline']) . '</strong>. Please settle it together now.'
+                                 : 'Please settle it together by <strong>' . $day($c['deadline']) . '</strong>.')) . '</p>'
+                    . $p . ($nl
+                        ? 'Wie opzij gaat, kiest zelf een andere vrije week: ga naar <em>Mijn boekingen</em> en klik op'
+                          . ' <em>Mijn data wijzigen</em>. Annuleren hoeft niet. Komen jullie er niet uit, neem dan contact op met het bestuur.'
+                        : 'Whoever steps back picks another free week: go to <em>My Bookings</em> and click'
+                          . ' <em>Change my dates</em>. There is no need to cancel. If you can&rsquo;t agree, please contact the board.') . '</p>';
+                }
+                $mineClash .= '</div>';
+            }
+            $key = min($sid, $c['id']) . '-' . max($sid, $c['id']);
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $adminRows .= '<li><strong>' . $span($c['from'], $c['to']) . '</strong>: '
+                . $e($s['name']) . ' (' . $e($s['branch']) . ') &amp; ' . $who . ', ' . $kind($s['phase'])
+                . ($c['urgent'] ? ($nl ? ' &mdash; <strong>begint al snel, beslis nu</strong>'
+                                       : ' &mdash; <strong>starts very soon, decide now</strong>')
+                                : ($nl ? ', termijn ' : ', deadline ') . $day($c['deadline'])) . '</li>';
+        }
+    }
+
+    return [
+        'my_bookings' => $mine !== ''
+            ? $p . ($nl ? 'Jouw boekingen in ' : 'Your bookings in ') . $year . ':</p>' . $list . $mine . '</ul>'
+              . $p . ($nl ? 'Kijk even of dit klopt.' : 'Please check that this is right.') . '</p>'
+            : $p . ($nl ? "Je hebt nog geen boeking in $year." : "You have no booking in $year yet.") . '</p>',
+        'my_clashes'    => $mineClash,
+        'admin_clashes' => ($isAdmin || $id === 0) && $adminRows !== ''
+            ? $p . ($nl ? '<strong>Alleen voor beheerders</strong>, open overlappingen:'
+                        : '<strong>Admins only</strong>, open overlaps:') . '</p>' . $list . $adminRows . '</ul>'
+            : '',
     ];
 }
 
@@ -341,6 +521,11 @@ function notify_compose(string $key, array $member, int $year, string $noteHtml 
 
     $vNl = notify_vars($member, $year, 'nl');
     $vEn = notify_vars($member, $year, 'en');
+    // Looked up only for a letter that uses them.
+    if (preg_match('/\{(my_bookings|my_clashes|admin_clashes)\}/', $pick('body_nl') . $pick('body_en'))) {
+        $vNl += notify_booking_vars($member, $year, 'nl');
+        $vEn += notify_booking_vars($member, $year, 'en');
+    }
 
     $subjectNl = notify_render($pick('subject_nl'), $vNl);
     $subjectEn = notify_render($pick('subject_en'), $vEn);

@@ -452,6 +452,7 @@ function notify_fallback_tick() {
         require_once __DIR__ . '/notify.php';
         $year  = active_booking_year();
         $today = date('Y-m-d');
+        if (!notify_hour_ok()) return;
         foreach (notify_jobs($year) as $job) {
             if (!$job['due'] || $today < $job['due']) continue;
             $age = (int)floor((strtotime($today) - strtotime($job['due'])) / 86400);
@@ -459,7 +460,7 @@ function notify_fallback_tick() {
             $key = $job['key'] . '_' . $year;
             if (notif_any_sent($key)) continue;
             $tpl = $job['template'];
-            notify_broadcast($key, notify_audience($job['audience']),
+            notify_broadcast($key, notify_audience($job['audience'], $year, $today),
                 function (array $m) use ($tpl, $year) { return notify_compose($tpl, $m, $year); });
         }
     } catch (Exception $e) {

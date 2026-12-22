@@ -108,39 +108,64 @@ function ranges_overlap(string $aStart, string $aEndExcl, string $bStart, string
     return $aStart < $bEndExcl && $bStart < $aEndExcl;
 }
 
-// Clan bookings that claim the same nights. The blind round lets two
-// branches pick one week without seeing each other, so after the reveal
-// the clashes have to be surfaced and settled. Returns booking id => the
-// ids it collides with.
-function clan_clash_map(int $year): array {
-    $db = get_db();
-    $stmt = $db->prepare("
-        SELECT id, week_id, year, check_in_date, check_out_date
-        FROM fargny_bookings
-        WHERE year = ? AND phase = 'clan' AND cancellation_status NOT IN ('approved')
-    ");
-    $stmt->execute([$year]);
-    $rows = $stmt->fetchAll();
-
-    $weeksByYear = [];
-    $ranges = [];
-    foreach ($rows as $r) {
-        $n = booking_night_range($r, $weeksByYear);
-        if ($n) $ranges[(int)$r['id']] = $n;
-    }
-
-    $map = [];
-    foreach ($ranges as $idA => $a) {
-        foreach ($ranges as $idB => $b) {
-            if ($idA === $idB) continue;
-            if (ranges_overlap($a[0], $a[1], $b[0], $b[1])) $map[$idA][] = $idB;
-        }
-    }
-    return $map;
+// The clan round and the priority round are both blind: while one is open,
+// two stays OF THAT KIND, in that year, may claim the same nights without
+// either member being told. Refusing the second one would announce that the
+// week had gone and turn the round into first come, first served. The clash
+// is settled after publication. Nothing else may ever double-book.
+function blind_overlap_allowed(string $phase, int $year, array $other): bool {
+    if ($phase !== 'clan' && $phase !== 'priority') return false;
+    return ($other['phase'] ?? '') === $phase
+        && (int)($other['year'] ?? 0) === $year
+        && booking_is_blind($phase, $year);
 }
 
-// The same clashes, with enough about the OTHER stay to say whose it is and
-// which nights are contested. The banner used to say only "another branch",
+// The day a clash has to be settled by.
+//
+// Clan: the end of the clan conflict period. Priority: the end of January,
+// except that a stay early in the year cannot wait that long — it is due
+// fourteen days before the first arrival, but never sooner than a week
+// after publication, so everybody gets some time.
+function clash_deadline(string $phase, int $year, string $firstArrival): string {
+    if ($phase === 'clan') return cycle_date('clan_conflict_end', $year);
+    $soonest = date_plus_days(cycle_date('priority_publish', $year), 6);
+    return min(cycle_date('priority_conflict_end', $year),
+               max($soonest, date_plus_days($firstArrival, -14)));
+}
+
+// What outside the bookings table already holds these nights: the old
+// Google Calendar, or a special event. Returns the refusal, or null.
+// $except is a range the caller already occupies; entries overlapping it are
+// ignored, because a stay often has its own copy in the old calendar.
+function external_collision(string $start, string $end, ?array $except = null): ?string {
+    $hits = function (string $s, string $e) use ($start, $end, $except): bool {
+        if (!ranges_overlap($s, $e, $start, $end)) return false;
+        return !($except && ranges_overlap($s, $e, $except[0], $except[1]));
+    };
+
+    // Stays still living in the old Google Calendar.
+    require_once __DIR__ . '/google-calendar.php';
+    $gcalEvents = @gcal_get_events();
+    if (is_array($gcalEvents)) {
+        foreach ($gcalEvents as $ev) {
+            $r = gcal_night_range($ev);
+            if ($r && $hits($r[0], $r[1])) return 'These dates are already booked via the existing calendar';
+        }
+    }
+
+    // Special events reserve their dates; members join the event instead.
+    // An event occupies its days, so it "departs" the day after end_date.
+    foreach (get_db()->query("SELECT start_date, end_date FROM fargny_board_events")->fetchAll() as $ev) {
+        if ($hits($ev['start_date'], date_plus_days($ev['end_date'], 1))) {
+            return 'These dates are reserved for a special event — join the event instead';
+        }
+    }
+    return null;
+}
+
+// Clan or priority stays that claim the same nights as another of their own
+// kind: booking id => the stays it collides with, with enough about the OTHER
+// stay to say whose it is, which nights are contested and by when. The banner used to say only "another branch",
 // leaving the owner to find them by eye in the calendar — which is how a
 // clash went three weeks past its deadline before anyone noticed.
 //
@@ -149,34 +174,34 @@ function clan_clash_map(int $year): array {
 // another. A map built for one year leaves every other year's stay looking
 // clash-free, so the banner that offers the move never appears.
 //
-// Each year is included only once its clan round is public — naming a clash
-// while the round is still blind would give the round away.
-function clan_clash_details(array $years): array {
+// A round is included only once it is public — naming a clash while it is
+// still blind would give the round away.
+function clash_details(array $years): array {
     $years = array_values(array_unique(array_map('intval', $years)));
     $today = date('Y-m-d');
-    $open = [];
-    foreach ($years as $y) {
-        if ($y > 0 && !booking_is_blind('clan', $y, $today)) $open[] = $y;
-    }
-    if (!$open) return [];
+    if (!$years) return [];
 
     $db  = get_db();
-    $in  = implode(',', array_fill(0, count($open), '?'));
+    $in  = implode(',', array_fill(0, count($years), '?'));
     $stmt = $db->prepare("
-        SELECT b.id, b.week_id, b.year, b.check_in_date, b.check_out_date,
-               b.branch_id, u.display_name, br.name AS branch_name
+        SELECT b.id, b.week_id, b.year, b.phase, b.check_in_date, b.check_out_date,
+               b.user_id, b.branch_id, u.display_name, br.name AS branch_name
         FROM fargny_bookings b
         JOIN fargny_users u ON u.id = b.user_id
         JOIN fargny_branches br ON br.id = b.branch_id
-        WHERE b.year IN ($in) AND b.phase = 'clan'
+        WHERE b.year IN ($in) AND b.phase IN ('clan','priority')
           AND b.cancellation_status NOT IN ('approved')
     ");
-    $stmt->execute($open);
+    $stmt->execute($years);
     $rows = $stmt->fetchAll();
 
     $weeksByYear = [];
     $info = [];
+    $blind = [];
     foreach ($rows as $r) {
+        $round = $r['phase'] . $r['year'];
+        $blind[$round] = $blind[$round] ?? booking_is_blind($r['phase'], (int)$r['year'], $today);
+        if ($blind[$round]) continue;
         $n = booking_night_range($r, $weeksByYear);
         if ($n) $info[(int)$r['id']] = ['row' => $r, 'range' => $n];
     }
@@ -186,14 +211,23 @@ function clan_clash_details(array $years): array {
         foreach ($info as $idB => $b) {
             if ($idA === $idB) continue;
             if ((int)$a['row']['year'] !== (int)$b['row']['year']) continue;
+            if ($a['row']['phase'] !== $b['row']['phase']) continue;
             if (!ranges_overlap($a['range'][0], $a['range'][1], $b['range'][0], $b['range'][1])) continue;
             // The contested nights: where the two half-open ranges meet.
             // `to` is the departure day, so the last contested night is the
             // day before it — the same convention as everywhere else.
             $from = max($a['range'][0], $b['range'][0]);
             $to   = min($a['range'][1], $b['range'][1]);
+            $firstArrival = min($a['range'][0], $b['range'][0]);
+            $deadline = clash_deadline($a['row']['phase'], (int)$a['row']['year'], $firstArrival);
             $map[$idA][] = [
                 'id'          => $idB,
+                'phase'       => $b['row']['phase'],
+                'user_id'     => (int)$b['row']['user_id'],
+                'deadline'    => $deadline,
+                // Too close to publication to give anybody a period to
+                // settle it in: the board decides straight away.
+                'urgent'      => $a['row']['phase'] === 'priority' && $firstArrival <= $deadline,
                 'user_name'   => $b['row']['display_name'] ?? '',
                 'branch_id'   => (int)$b['row']['branch_id'],
                 'branch_name' => $b['row']['branch_name'] ?? '',
@@ -284,16 +318,16 @@ function bookings_list() {
     $myAll = $stmtMy->fetchAll();
 
     // Clashes are part of publication. Saying two people picked the same
-    // week while the round is still blind would give it away, so each year
-    // is only included once its own clan stays are out in the open —
-    // clan_clash_details() decides that per year.
+    // week while the round is still blind would give it away, so a
+    // round is only included once it is out in the open — clash_details()
+    // decides that per year and per kind.
     //
     // Built for the year on screen AND every year the member's own list
     // reaches into, so a clash is never silently dropped for being filed
     // under a year the page is not showing.
     $clashYears = [$year];
     foreach ($myAll as $b) $clashYears[] = (int)$b['year'];
-    $clashes = clan_clash_details($clashYears);
+    $clashes = clash_details($clashYears);
 
     // Just the ids, for code that only asks whether a stay is in a clash.
     $clashIds = function (array $with): array {
@@ -395,11 +429,6 @@ function bookings_create() {
         // Regular is open all year; the rolling horizon below is its only
         // restriction.
     }
-
-    // The clan round is blind: while the window is open two clans may claim
-    // the same week without seeing each other, and the clash is settled
-    // after publication. Nothing else may ever double-book.
-    $clanBlind = ($cyclePhase === 'clan_window');
 
     // ---- Booking rules ----
     $branchId = (int)$user['branch_id'];
@@ -543,36 +572,12 @@ function bookings_create() {
         $r = booking_night_range($ex, $weeksByYear);
         if (!$r) continue;
         if (!ranges_overlap($r[0], $r[1], $rangeStart, $rangeEnd)) continue;
-        // Two clan claims on the same nights are allowed while the round is
-        // blind — that is the point of bidding without seeing the others.
-        if ($phase === 'clan' && ($ex['phase'] ?? '') === 'clan' && $clanBlind) continue;
+        if (blind_overlap_allowed($phase, $year, $ex)) continue;
         json_error('These dates overlap with an existing booking');
     }
 
-    // Stays still living in the old Google Calendar.
-    require_once __DIR__ . '/google-calendar.php';
-    $gcalEvents = @gcal_get_events();
-    if (is_array($gcalEvents)) {
-        foreach ($gcalEvents as $ev) {
-            $r = gcal_night_range($ev);
-            if (!$r) continue;
-            if (ranges_overlap($r[0], $r[1], $rangeStart, $rangeEnd)) {
-                json_error('These dates are already booked via the existing calendar');
-            }
-        }
-    }
-
-    // Special events reserve their dates; members join the event instead.
-    // An event occupies its days, so it "departs" the day after end_date.
-    $evStmt = $db->prepare("
-        SELECT id FROM fargny_board_events
-        WHERE start_date < ? AND DATE_ADD(end_date, INTERVAL 1 DAY) > ?
-        LIMIT 1
-    ");
-    $evStmt->execute([$rangeEnd, $rangeStart]);
-    if ($evStmt->fetch()) {
-        json_error('These dates are reserved for a special event — join the event instead');
-    }
+    $taken = external_collision($rangeStart, $rangeEnd);
+    if ($taken) json_error($taken);
 
     // Deliberately no "one booking per user per week" rule: with free-form
     // regular dates, two separate stays in the same week are legitimate.
@@ -718,9 +723,8 @@ function bookings_update(string $idStr) {
         $ph     = $booking['phase'] ?? 'regular';
         $byr    = (int)$booking['year'];
         $inClash = false;
-        if ($ph === 'clan') {
-            $cm = clan_clash_map($byr);
-            $inClash = !empty($cm[(int)$booking['id']]);
+        if ($ph === 'clan' || $ph === 'priority') {
+            $inClash = !empty(clash_details([$byr])[(int)$booking['id']]);
         }
 
         // During a conflict period the calendar is frozen. Only a booking
@@ -775,17 +779,26 @@ function bookings_update(string $idStr) {
         }
 
         $stmt = $db->prepare("
-            SELECT id, week_id, year, check_in_date, check_out_date
+            SELECT id, week_id, year, phase, check_in_date, check_out_date
             FROM fargny_bookings
             WHERE id <> ? AND cancellation_status NOT IN ('approved')
         ");
         $stmt->execute([$id]);
         $weeksByYear = [];
+        $newWeek = week_id_for_date($newIn);
+        $newYear = $newWeek ? (int)$newWeek['year'] : $byr;
         foreach ($stmt->fetchAll() as $ex) {
             $r = booking_night_range($ex, $weeksByYear);
-            if ($r && ranges_overlap($r[0], $r[1], $newIn, $newOut)) {
-                json_error('These dates overlap with an existing booking');
-            }
+            if (!$r || !ranges_overlap($r[0], $r[1], $newIn, $newOut)) continue;
+            if (blind_overlap_allowed($ph, $newYear, $ex)) continue;
+            json_error('These dates overlap with an existing booking');
+        }
+
+        // A stay leaving a clash may go to any week, so it can now land on
+        // an event or an old-calendar entry. Admins keep their free hand.
+        if (!$user['is_admin']) {
+            $taken = external_collision($newIn, $newOut, booking_night_range($booking, $weeksByYear));
+            if ($taken) json_error($taken);
         }
 
         if ((string)$booking['check_in_date'] !== (string)$newIn) {
