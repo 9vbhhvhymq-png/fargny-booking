@@ -89,6 +89,42 @@ function stay_shapes(array $week): array {
     return $out;
 }
 
+// What a clan or priority stay may be in this week. Both take the three
+// shapes; a priority stay may ALSO take the days a special event leaves over
+// in a week it partly occupies, whatever their length — otherwise nobody
+// could reserve them. Each run of leftover nights is taken whole. Mirrors
+// eventGapKinds() in index.html.
+function allowed_shapes(string $phase, array $week): array {
+    $shapes = stay_shapes($week);
+    if ($phase !== 'priority') return $shapes;
+
+    $weekEnd = date_plus_days($week['end'], 1);
+    $stmt = get_db()->prepare("
+        SELECT start_date, end_date FROM fargny_board_events
+        WHERE start_date < ? AND end_date >= ? ORDER BY start_date
+    ");
+    $stmt->execute([$weekEnd, $week['start']]);
+    $events = $stmt->fetchAll();
+    if (!$events) return $shapes;
+
+    $gaps = [];
+    $from = $week['start'];
+    foreach ($events as $ev) {
+        if ($ev['start_date'] > $from) $gaps[] = [$from, $ev['start_date']];
+        $from = max($from, date_plus_days($ev['end_date'], 1));
+    }
+    if ($from < $weekEnd) $gaps[] = [$from, $weekEnd];
+
+    foreach ($gaps as $i => [$start, $end]) {
+        $shapes['remaining days' . ($i ? ' ' . ($i + 1) : '')] = [
+            'start'  => $start,
+            'end'    => $end,
+            'nights' => (int)round((strtotime($end) - strtotime($start)) / 86400),
+        ];
+    }
+    return $shapes;
+}
+
 // Which week a date belongs to. A late-December date can fall in a week
 // that belongs to the following year's grid, so both are checked.
 function week_id_for_date(string $date): ?array {
@@ -495,7 +531,7 @@ function bookings_create() {
             $checkIn  = $week['start'];
             $checkOut = date_plus_days($week['end'], 1);
         }
-        $shapes = stay_shapes($week);
+        $shapes = allowed_shapes($phase, $week);
         $match = null;
         foreach ($shapes as $kind => $r) {
             if ($r['start'] === $checkIn && $r['end'] === $checkOut) { $match = $kind; break; }
@@ -771,7 +807,7 @@ function bookings_update(string $idStr) {
             }
             $ok = false;
             if ($weekRow) {
-                foreach (stay_shapes($weekRow) as $r) {
+                foreach (allowed_shapes($ph, $weekRow) as $r) {
                     if ($r['start'] === $newIn && $r['end'] === $newOut) { $ok = true; break; }
                 }
             }

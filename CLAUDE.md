@@ -58,7 +58,9 @@ Strato shared hosting.
    check_out)`; touching on a changeover day is intended.
 2. **A week runs Friday → Friday**, 7 nights (`WEEK_START_DOW = 5`, both sides).
 3. **Clan and priority stays are one of three shapes** from the week's
-   Friday: week `+0/7n`, midweek `+3/4n`, weekend `+0/3n`. A **regular** stay
+   Friday: week `+0/7n`, midweek `+3/4n`, weekend `+0/3n`. One exception: a
+   **priority** stay may also take the days a special event leaves over in a
+   week, each run whole (`allowed_shapes()`/`eventGapKinds()`). A **regular** stay
    is free-form — any arrival, any departure, no maximum length. Dates sent
    empty mean the whole week.
 4. **Regular bookings open exactly 3 months before arrival**, rolling, all year.
