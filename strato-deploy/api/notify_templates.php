@@ -73,8 +73,9 @@ heeft bijgehouden. Zij helpt nog met bestaande boekingen tot het einde van dit j
       die overlappen worden gewijzigd.</td></tr>
 </table>
 
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">Je hoeft je jokerboeking niet in december te gebruiken. Je kunt hem later in het jaar op
-elk moment inzetten, en hij staat dan meteen op de kalender.</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">Je hoeft je jokerboeking niet in december te gebruiken. In januari, terwijl
+overlappingen worden opgelost, kun je geen nieuwe jokerboeking maken. Vanaf 1 februari kan dat
+weer het hele jaar, en hij staat dan meteen op de kalender.</p>
 
 <p style="font-size:15px;color:#2C1810;line-height:1.55;">Komen twee partijen er samen niet uit, neem dan contact op met het bestuur.</p>
 
@@ -169,8 +170,9 @@ From 1 January, everything runs through the system.</p>
       changed.</td></tr>
 </table>
 
-<p style="font-size:15px;color:#2C1810;line-height:1.55;">You don&rsquo;t have to use your priority booking in December. You can place it any time
-later in the year, and it shows on the calendar straight away.</p>
+<p style="font-size:15px;color:#2C1810;line-height:1.55;">You don&rsquo;t have to use your priority booking in December. New
+priority bookings pause in January while overlaps are settled. From 1 February you can place it
+any time in the year, and it shows on the calendar straight away.</p>
 
 <p style="font-size:15px;color:#2C1810;line-height:1.55;">If two parties can&rsquo;t agree on a clash, please contact the board.</p>
 
@@ -286,8 +288,8 @@ jokerboekingen.</p>
 Tot en met <strong>{d_priority_conflict_end}</strong> kunnen alleen boekingen die met een andere
 overlappen worden gewijzigd.</p>
 <p style="font-size:15px;color:#2C1810;line-height:1.55;">
-Aandeelhouders die hun jokerboeking nog niet hebben gebruikt, kunnen die het hele jaar nog
-plaatsen. Die staat dan meteen op de kalender.</p>
+Aandeelhouders die hun jokerboeking nog niet hebben gebruikt, kunnen die daarna weer het hele
+jaar plaatsen. Die staat dan meteen op de kalender.</p>
 {admin_clashes}',
         'body_en' => '
 <p style="font-size:15px;color:#2C1810;line-height:1.55;">Dear {first_name},</p>
@@ -300,8 +302,8 @@ priority bookings.</p>
 Until <strong>{d_priority_conflict_end}</strong>, only bookings that overlap another can be
 changed.</p>
 <p style="font-size:15px;color:#2C1810;line-height:1.55;">
-Shareholders who haven&rsquo;t used their priority booking can still place it at any time this
-year. It then shows on the calendar straight away.</p>
+Shareholders who haven&rsquo;t used their priority booking can place it again after that date,
+at any time in the year. It then shows on the calendar straight away.</p>
 {admin_clashes}',
     ],
 

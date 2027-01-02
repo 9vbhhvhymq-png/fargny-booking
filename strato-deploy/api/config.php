@@ -655,7 +655,7 @@ function priority_releases_for(int $userId): array {
     ensure_priority_release_table();
     try {
         $stmt = get_db()->prepare("
-            SELECT check_in_date, check_out_date
+            SELECT year, check_in_date, check_out_date
             FROM fargny_priority_releases WHERE user_id = ?
         ");
         $stmt->execute([$userId]);

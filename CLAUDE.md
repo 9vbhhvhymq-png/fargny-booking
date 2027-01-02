@@ -65,7 +65,10 @@ Strato shared hosting.
    empty mean the whole week.
 4. **Regular bookings open exactly 3 months before arrival**, rolling, all year.
    **Priority runs all year and ignores the horizon** — that is the privilege.
-   Only clan has a booking window (`clan_start`..`clan_end`).
+   Only clan has a booking window (`clan_start`..`clan_end`). *New* priority
+   bookings pause while priority clashes are settled (January,
+   `priority_paused_until()`), so nobody takes the week a clashing member is
+   moving to. Moving, or re-placing one that was given up, is never paused.
 5. **Clan = one booking per branch per year; priority = one per user** —
    one booking whatever its length, so a branch taking a weekend has used
    its clan booking. Both blind until reveal. A partial clan stay leaves the

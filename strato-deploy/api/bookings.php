@@ -407,9 +407,25 @@ function bookings_list() {
         'bookings'     => $visible,
         'cycle_phase'  => cycle_phase($year, $today),
         'cycle_frozen' => $frozen,
+        'priority_paused_until' => $user['is_admin'] ? null
+                                 : priority_paused_until((int)$user['id'], $year, $today),
         'my_bookings'  => array_map($withClash, $myAll),
         'weeks'       => generate_weeks($year),
     ]);
+}
+
+// While the priority clashes are being settled, no NEW priority bookings:
+// otherwise somebody else could take the week one of the two was about to
+// move to. Returns the day they open again, or null when this member may
+// book. Whoever already placed this year's priority booking is never held
+// back: moving it goes through bookings_update(), and a booking that was
+// given up (see record_priority_release) may be placed again.
+function priority_paused_until(int $userId, int $year, ?string $today = null): ?string {
+    if (cycle_phase($year, $today) !== 'priority_conflict') return null;
+    foreach (priority_releases_for($userId) as $rel) {
+        if ((int)$rel['year'] === $year) return null;
+    }
+    return date_plus_days(cycle_dates($year)['priority_conflict_end'], 1);
 }
 
 // $forUser and $admin are set when an admin books in a member's name (see
@@ -458,13 +474,20 @@ function bookings_create(?array $forUser = null, ?array $admin = null) {
             json_error('Clan bookings are only open from ' . $c['clan_open']
                      . ' to ' . $c['clan_close'] . '.');
         }
-        // Priority opens on its date and then never closes: after
-        // publication it can be placed any time in the year, and shows at
-        // once. Before that date it does not exist yet.
+        // Priority opens on its date. New ones pause while the clashes are
+        // settled; after that it can be placed any time in the year, and
+        // shows at once. Before that date it does not exist yet.
         if ($phase === 'priority'
             && in_array($cyclePhase, ['before_clan', 'clan_window', 'clan_conflict'], true)) {
             $c = cycle_dates($year);
             json_error('Priority bookings open on ' . $c['priority_open'] . '.');
+        }
+        if ($phase === 'priority') {
+            $until = priority_paused_until((int)$user['id'], $year, $today);
+            if ($until) {
+                json_error('New priority bookings open again on ' . $until . '. Until then, members '
+                         . 'whose priority bookings overlap can settle that first.');
+            }
         }
         // Regular is open all year; the rolling horizon below is its only
         // restriction.
