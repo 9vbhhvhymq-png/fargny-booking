@@ -71,57 +71,23 @@ function handle_admin(string $action, string $id, string $method) {
     }
 }
 
+// Book in a member's name. Goes through bookings_create(), so the dates are
+// checked against every other stay and the member's entitlement counts.
 function admin_book() {
     $admin = require_admin();
-    $body = get_json_body();
-    $db = get_db();
+    $body  = get_json_body();
 
     $targetUserId = (int)($body['user_id'] ?? 0);
-    $weekId       = $body['week_id'] ?? '';
-    $year         = (int)($body['year'] ?? date('Y'));
-    $phase        = $body['phase'] ?? 'regular';
+    if (!$targetUserId) json_error('user_id required');
 
-    if (!$targetUserId || !$weekId) json_error('user_id and week_id required');
-    if (!in_array($phase, ['clan', 'priority', 'regular'])) json_error('Invalid phase');
-
-    // Get target user
-    $stmt = $db->prepare("SELECT * FROM fargny_users WHERE id = ? LIMIT 1");
+    $stmt = get_db()->prepare("SELECT * FROM fargny_users WHERE id = ? LIMIT 1");
     $stmt->execute([$targetUserId]);
     $target = $stmt->fetch();
     if (!$target) json_error('User not found', 404);
+    if (is_family_member($target)) json_error('Family members cannot have bookings', 403);
 
-    // Check no duplicate
-    $stmt = $db->prepare("SELECT id FROM fargny_bookings WHERE week_id = ? AND user_id = ? AND cancellation_status != 'approved' LIMIT 1");
-    $stmt->execute([$weekId, $targetUserId]);
-    if ($stmt->fetch()) json_error('User already has a booking for this week');
-
-    $stmt = $db->prepare("
-        INSERT INTO fargny_bookings
-            (week_id, year, user_id, branch_id, phase, admin_booked, admin_user_id)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
-    ");
-    $stmt->execute([$weekId, $year, $targetUserId, $target['branch_id'], $phase, $admin['id']]);
-    $bookingId = (int)$db->lastInsertId();
-    $seq = assign_booking_number($bookingId, $year);
-
-    // Create payment record
-    $db->prepare("INSERT INTO fargny_payments (booking_id) VALUES (?)")->execute([$bookingId]);
-
-    // Send confirmation
-    try {
-        require_once __DIR__ . '/email.php';
-        $weeks = generate_weeks($year);
-        $week = null;
-        foreach ($weeks as $w) { if ($w['id'] === $weekId) { $week = $w; break; } }
-        send_booking_confirmation($target, [
-            'id' => $bookingId, 'week_id' => $weekId, 'phase' => $phase,
-            'booking_number' => format_booking_number($year, $seq),
-            'check_in_date' => $week['start'] ?? '', 'check_out_date' => $week['end'] ?? '',
-            'admin_booked' => true,
-        ]);
-    } catch (Exception $e) {}
-
-    json_success(['booking_id' => $bookingId, 'booking_number' => format_booking_number($year, $seq)], 201);
+    require_once __DIR__ . '/bookings.php';
+    bookings_create($target, $admin);
 }
 
 // Bookings stored without explicit dates. These are the only rows the old

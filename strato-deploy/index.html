@@ -1514,12 +1514,16 @@ function ClashList({bookings=[], t, lang}){
   </div>;
 }
 
-function AdminPanel({registeredUsers=[], weeks, year, bookings=[], pendingCancellations=[], onBooked, onApproveCancellation, onRejectCancellation, onUpdatePayment, onCreateBoardEvent, onEditBooking, onDeleteBooking, onClose, t, lang}){
+function AdminPanel({registeredUsers=[], boardEvents=[], weeks, year, bookings=[], pendingCancellations=[], onBooked, onApproveCancellation, onRejectCancellation, onUpdatePayment, onCreateBoardEvent, onEditBooking, onDeleteBooking, onClose, t, lang}){
 
   const [tab, setTab] = React.useState('manual');
   const [selUser, setSelUser] = React.useState('');
   const [selWeek, setSelWeek] = React.useState('');
   const [selPhase, setSelPhase] = React.useState('regular');
+  const [selKind, setSelKind] = React.useState('');
+  const [regFrom, setRegFrom] = React.useState('');
+  const [regTo, setRegTo] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
   const [unpaidOnly, setUnpaidOnly] = React.useState(false);
   const [evName, setEvName] = React.useState('');
   const [evDesc, setEvDesc] = React.useState('');
@@ -1535,11 +1539,28 @@ function AdminPanel({registeredUsers=[], weeks, year, bookings=[], pendingCancel
   const pending = pendingCancellations;
   const paymentBookings = unpaidOnly ? bookings.filter(b=>b.cancellation_status!=='approved'&&b.payment_status!=='paid') : bookings.filter(b=>b.cancellation_status!=='approved');
 
-  const handleSubmit = ()=>{
-    if(!selUser||!selWeek) return;
-    const u = registeredUsers.find(x=>String(x.id)===selUser||x.email===selUser);
-    if(u) onBooked(selWeek, u, selPhase);
-    onClose();
+  // Clan and priority take a fixed stay; a regular one any two dates. The
+  // server checks it all again, collisions included.
+  const manualWeek = weeks.find(w=>w.id===selWeek);
+  const manualKinds = selPhase==='priority' ? STAY_KINDS.concat(eventGapKinds(manualWeek, boardEvents)) : STAY_KINDS;
+  const manualKind = manualKinds.includes(selKind) ? selKind : manualKinds[0];
+  const manualStay = !manualWeek ? null
+    : selPhase!=='regular' ? stayRange(manualWeek, manualKind)
+    : regFrom && regTo && regFrom<regTo ? {start:regFrom, end:regTo} : null;
+  const canBook = !!(selUser && manualStay && !saving);
+  const pickManualWeek = id=>{
+    setSelWeek(id);
+    const w = weeks.find(x=>x.id===id);
+    setRegFrom(w?w.start:''); setRegTo(w?weekDeparture(w):'');
+  };
+  const handleSubmit = async ()=>{
+    const u = registeredUsers.find(x=>String(x.id)===selUser);
+    if(!canBook || !u) return;
+    setSaving(true);
+    // A refusal keeps the form open, so the dates can be corrected.
+    const done = await onBooked(selWeek, u, selPhase, manualStay);
+    setSaving(false);
+    if(done) onClose();
   };
   const handleCreateEvent = async ()=>{
     if(!evName||!evStart||!evEnd) return;
@@ -1585,7 +1606,7 @@ function AdminPanel({registeredUsers=[], weeks, year, bookings=[], pendingCancel
             <div style={{fontSize:13,fontWeight:700,color:COLORS.text,marginBottom:8}}>{t.parsedResult}</div>
             <div style={{fontSize:13}}><strong>{t.parsedName}:</strong> {parseResult.parsed_name || t.noMatch}</div>
             <div style={{fontSize:13}}><strong>{t.parsedWeek}:</strong> {parseResult.parsed_week || t.weekNotFound}</div>
-            {parseResult.matched_user && parseResult.matched_week && <button onClick={()=>{onBooked(parseResult.matched_week.id,parseResult.matched_user,'regular');onClose();}} style={{marginTop:12,padding:'10px 20px',background:COLORS.success,border:'none',borderRadius:10,fontSize:14,fontWeight:600,color:'white',cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.confirmBooking}</button>}
+            {parseResult.matched_user && parseResult.matched_week && <button onClick={async ()=>{if(await onBooked(parseResult.matched_week.id,parseResult.matched_user,'regular')) onClose();}} style={{marginTop:12,padding:'10px 20px',background:COLORS.success,border:'none',borderRadius:10,fontSize:14,fontWeight:600,color:'white',cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.confirmBooking}</button>}
           </div>}
           {parseResult && parseResult.error && <div style={{background:'#FEF2F2',padding:'10px 14px',borderRadius:8,fontSize:13,color:COLORS.danger}}>{t.parseError}</div>}
         </div>}
@@ -1601,14 +1622,23 @@ function AdminPanel({registeredUsers=[], weeks, year, bookings=[], pendingCancel
             <div style={{display:'flex',gap:6}}>{PHASE_ORDER.filter(p=>p!=='board').map(pid=>{const pm=getPhaseMeta(pid,t);return <button key={pid} onClick={()=>setSelPhase(pid)} style={{flex:1,padding:'8px 0',border:selPhase===pid?'1.5px solid #B85042':'1.5px solid '+COLORS.border,borderRadius:8,background:selPhase===pid?'#B850420A':COLORS.white,fontSize:11,fontWeight:600,color:selPhase===pid?'#B85042':COLORS.muted,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{pm.icon} {pm.name}</button>;})}</div>
           </div>
           <div><label style={{fontSize:12,fontWeight:600,color:'#5A4D40',display:'block',marginBottom:6}}>{t.week}</label>
-            <select value={selWeek} onChange={e=>setSelWeek(e.target.value)} style={iS}>
+            <select value={selWeek} onChange={e=>pickManualWeek(e.target.value)} style={iS}>
               <option value="">{t.pickWeek}</option>
-              {weeks.map(w=><option key={w.id} value={w.id}>W{w.weekNum}: {formatDate(w.start,lang)} &ndash; {formatDate(w.end,lang)}</option>)}
+              {weeks.map(w=><option key={w.id} value={w.id}>W{w.weekNum}: {formatDate(w.start,lang)} &ndash; {formatDate(weekDeparture(w),lang)} {weekDeparture(w).slice(0,4)}</option>)}
             </select>
           </div>
+          {manualWeek && selPhase!=='regular' && <div><label style={{fontSize:12,fontWeight:600,color:'#5A4D40',display:'block',marginBottom:6}}>{t.stayTypeLabel}</label>
+            <select value={manualKind} onChange={e=>setSelKind(e.target.value)} style={iS}>
+              {manualKinds.map(k=>{const r=stayRange(manualWeek,k);return <option key={k} value={k}>{stayKindLabel(k,t)}: {formatDate(r.start,lang)} &rarr; {formatDate(r.end,lang)}</option>;})}
+            </select>
+          </div>}
+          {manualWeek && selPhase==='regular' && <div style={{display:'flex',gap:8}}>
+            <div style={{flex:1}}><label style={{fontSize:12,fontWeight:600,color:'#5A4D40',display:'block',marginBottom:6}}>{t.checkIn}</label><input style={iS} type="date" value={regFrom} onChange={e=>setRegFrom(e.target.value)}/></div>
+            <div style={{flex:1}}><label style={{fontSize:12,fontWeight:600,color:'#5A4D40',display:'block',marginBottom:6}}>{t.checkOut}</label><input style={iS} type="date" value={regTo} onChange={e=>setRegTo(e.target.value)}/></div>
+          </div>}
           <div style={{display:'flex',gap:8,marginTop:4}}>
             <button onClick={onClose} style={{flex:1,padding:'11px 0',background:'#F5F0EB',border:'none',borderRadius:10,fontSize:14,fontWeight:500,color:'#5A4D40',cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.cancelBtn}</button>
-            <button onClick={handleSubmit} disabled={!selUser||!selWeek} style={{flex:1,padding:'11px 0',background:(!selUser||!selWeek)?'#D4C5B5':COLORS.success,border:'none',borderRadius:10,fontSize:14,fontWeight:600,color:'white',cursor:(!selUser||!selWeek)?'default':'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.bookBtn}</button>
+            <button onClick={handleSubmit} disabled={!canBook} style={{flex:1,padding:'11px 0',background:!canBook?'#D4C5B5':COLORS.success,border:'none',borderRadius:10,fontSize:14,fontWeight:600,color:'white',cursor:!canBook?'default':'pointer',fontFamily:"'DM Sans',sans-serif"}}>{t.bookBtn}</button>
           </div>
         </div>}
 
@@ -3369,12 +3399,15 @@ function App(){
       await refreshData();
     }catch(e){showToast(e.message);}
   };
-  const handleAdminBook = async (weekId, targetUser, bookingPhase)=>{
+  const handleAdminBook = async (weekId, targetUser, bookingPhase, stay)=>{
     try{
-      await api('admin/book',{method:'POST',body:JSON.stringify({user_id:targetUser.id,week_id:weekId,year,phase:bookingPhase})});
+      // The week's own year, as in handleBook.
+      await api('admin/book',{method:'POST',body:JSON.stringify({user_id:targetUser.id,week_id:weekId,year:parseInt(weekId,10)||year,phase:bookingPhase,
+        check_in_date:stay?stay.start:null,check_out_date:stay?stay.end:null})});
       showToast(t.booked+': '+targetUser.display_name);
       await refreshData();
-    }catch(e){showToast(e.message);}
+      return true;
+    }catch(e){showToast(e.message); return false;}
   };
   const handleCreateBoardEvent = async (ev)=>{
     try{
@@ -3438,7 +3471,7 @@ function App(){
         onGoCalendar={()=>{ setView('calendar'); finishTour(); }} t={t} lang={lang}/>}
       {profileCard && <ProfileCard userId={profileCard.userId} self={profileCard.self} onClose={()=>setProfileCard(null)} showToast={showToast} onOpenProfile={openProfile} t={t} lang={lang}/>}
       {selectedBranch && <BranchMembersPanel branch={selectedBranch} onClose={()=>setSelectedBranch(null)} t={t} members={branchMembers} onOpenProfile={openProfile}/>}
-      {showAdmin && <AdminPanel registeredUsers={registeredUsers} weeks={weeks} year={year} bookings={bookings} pendingCancellations={pendingCancellations} onBooked={handleAdminBook} onApproveCancellation={handleApproveCancellation} onRejectCancellation={handleRejectCancellation} onUpdatePayment={handleUpdatePayment} onCreateBoardEvent={handleCreateBoardEvent} onEditBooking={handleAdminEditBooking} onDeleteBooking={handleAdminDeleteBooking} onClose={()=>setShowAdmin(false)} t={t} lang={lang}/>}
+      {showAdmin && <AdminPanel registeredUsers={registeredUsers} boardEvents={boardEvents} weeks={weeks} year={year} bookings={bookings} pendingCancellations={pendingCancellations} onBooked={handleAdminBook} onApproveCancellation={handleApproveCancellation} onRejectCancellation={handleRejectCancellation} onUpdatePayment={handleUpdatePayment} onCreateBoardEvent={handleCreateBoardEvent} onEditBooking={handleAdminEditBooking} onDeleteBooking={handleAdminDeleteBooking} onClose={()=>setShowAdmin(false)} t={t} lang={lang}/>}
       <Toast message={toast}/>
 
       {/* NAVBAR */}

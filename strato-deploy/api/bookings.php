@@ -412,8 +412,11 @@ function bookings_list() {
     ]);
 }
 
-function bookings_create() {
-    $user = require_shareholder('Family members cannot create bookings');
+// $forUser and $admin are set when an admin books in a member's name (see
+// admin_book): the stay, its entitlement and its confirmation are the
+// member's, and only the timing rules are waived, as for the admin's own.
+function bookings_create(?array $forUser = null, ?array $admin = null) {
+    $user = $forUser ?: require_shareholder('Family members cannot create bookings');
     $body = get_json_body();
     $db = get_db();
 
@@ -442,7 +445,8 @@ function bookings_create() {
     // Admins may ignore *timing* rules (phase windows, the 3-month horizon).
     // They may never ignore a collision: the house cannot hold two stays on
     // the same night, whoever is booking.
-    $isAdmin = (bool)$user['is_admin'];
+    $isAdmin = $admin ? true : (bool)$user['is_admin'];
+    $name    = $user['display_name'];
 
     // ---- Phase validation (admin can bypass timing) ----
     // The cycle, not the old phase_config columns, is the source of truth:
@@ -486,7 +490,7 @@ function bookings_create() {
     if ($phase === 'clan') {
         $stmt = $db->prepare("SELECT id FROM fargny_bookings WHERE year = ? AND branch_id = ? AND phase = 'clan' AND cancellation_status NOT IN ('approved') LIMIT 1");
         $stmt->execute([$year, $branchId]);
-        if ($stmt->fetch()) json_error('Your branch already has a clan booking this year');
+        if ($stmt->fetch()) json_error($admin ? "The branch of $name already has a clan booking this year" : 'Your branch already has a clan booking this year');
     }
 
     // Priority: max 1 per user per year.
@@ -500,18 +504,20 @@ function bookings_create() {
     if ($phase === 'priority') {
         $stmt = $db->prepare("SELECT id FROM fargny_bookings WHERE year = ? AND user_id = ? AND phase = 'priority' AND cancellation_status NOT IN ('approved') LIMIT 1");
         $stmt->execute([$year, $user['id']]);
-        if ($stmt->fetch()) json_error('You already have a priority booking this year');
+        if ($stmt->fetch()) json_error($admin ? "$name already has a priority booking this year" : 'You already have a priority booking this year');
 
         $stmt = $db->prepare("SELECT id FROM fargny_bookings WHERE year = ? AND user_id = ? AND phase = 'clan' AND cancellation_status NOT IN ('approved') LIMIT 1");
         $stmt->execute([$year, $user['id']]);
         if ($stmt->fetch()) {
-            json_error('The clan booking is in your name, which uses your priority booking for this year');
+            json_error($admin ? "The clan booking is in the name of $name, which uses their priority booking for this year"
+                              : 'The clan booking is in your name, which uses your priority booking for this year');
         }
     }
     if ($phase === 'clan') {
         $stmt = $db->prepare("SELECT id FROM fargny_bookings WHERE year = ? AND user_id = ? AND phase = 'priority' AND cancellation_status NOT IN ('approved') LIMIT 1");
         $stmt->execute([$year, $user['id']]);
         if ($stmt->fetch()) {
+            if ($admin) json_error("$name has already used their priority booking this year, and the clan booking would use it too");
             json_error('You have already used your priority booking this year, and the clan booking would use it too. Another shareholder of your clan can make it instead.');
         }
     }
@@ -624,7 +630,7 @@ function bookings_create() {
     $stmt = $db->prepare("
         INSERT INTO fargny_bookings
             (week_id, year, user_id, branch_id, phase, check_in_date, check_out_date, open_to_share, remarks, linked_user_ids, admin_booked, admin_user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
     $stmt->execute([
         $weekId, $year, $user['id'], $branchId, $phase,
@@ -632,6 +638,8 @@ function bookings_create() {
         $openToShare ? 1 : 0,
         $remarks,
         json_encode($linkedIds),
+        $admin ? 1 : 0,
+        $admin ? (int)$admin['id'] : null,
     ]);
     $bookingId = (int)$db->lastInsertId();
 
@@ -652,6 +660,7 @@ function bookings_create() {
             'id' => $bookingId, 'week_id' => $weekId, 'phase' => $phase,
             'booking_number' => format_booking_number($year, $seq),
             'check_in_date' => $checkIn ?: ($week['start'] ?? ''), 'check_out_date' => $checkOut ?: ($week['end'] ?? ''),
+            'admin_booked' => (bool)$admin,
         ]);
     } catch (Exception $e) {
         // Don't fail the booking if email fails
